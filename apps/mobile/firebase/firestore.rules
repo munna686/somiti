@@ -1,0 +1,247 @@
+rules_version = '2';
+
+// Sanchay Samiti — Firestore security rules (Spark plan, no Cloud Functions).
+//
+// Identity: Firebase Auth (email/password). `users/{uid}` links a login to a
+// member and holds the roles these rules check. Only staff can write it, and
+// only the president can grant staff roles.
+//
+//   Member      — own profile, accounts, payments, ledger, notifications.
+//   Accountant  — verify/reject payments, post ledger entries, update balances.
+//   Secretary   — approve applications, manage members (not roles, not money).
+//   President   — everything, including settings and roles.
+//
+// Ledger entries and audit logs are append-only: nobody can edit or delete them.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function linked() { return signedIn() && exists(userPath()); }
+    function roles() { return get(userPath()).data.roles; }
+    function hasAnyRole(rs) { return linked() && roles().hasAny(rs); }
+    // Admin: decides who holds which role, and can do everything.
+    // Leaders: president and secretary, with the same powers.
+    function isAdmin() { return hasAnyRole(['ADMIN']); }
+    function isLeader() { return hasAnyRole(['PRESIDENT', 'SECRETARY', 'ADMIN']); }
+    function isStaff() { return hasAnyRole(['ACCOUNTANT', 'SECRETARY', 'PRESIDENT', 'ADMIN']); }
+    function canVerify() { return isStaff(); }
+    function canManageMembers() { return isLeader(); }
+    function myMemberId() { return get(userPath()).data.memberId; }
+    function owns(data) { return linked() && data.memberId == myMemberId(); }
+    function onlyChanges(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    // Society settings: payment numbers and instructions are public by nature.
+    match /settings/{doc} {
+      allow read: if true;
+      allow write: if isLeader();
+    }
+
+    // Aggregate society totals shown to members (see `visibility` setting).
+    match /stats/{doc} {
+      allow read: if signedIn();
+      allow write: if isStaff();
+    }
+
+    match /counters/{doc} {
+      allow read, write: if canManageMembers();
+    }
+
+    function memberAfter(id) { return getAfter(/databases/$(database)/documents/members/$(id)).data; }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isStaff());
+      // A leader links a login (new member or password reset) only to a
+      // member whose document points back at this login in the same write,
+      // with no more roles than that member already has, and never for the
+      // admin. Roles themselves are granted only by the admin.
+      allow create: if isAdmin()
+        || (isLeader()
+            && memberAfter(request.resource.data.memberId).authUid == uid
+            && request.resource.data.roles.hasOnly(memberAfter(request.resource.data.memberId).get('roles', []).concat(['MEMBER']))
+            && !request.resource.data.roles.hasAny(['ADMIN'])
+            && !memberAfter(request.resource.data.memberId).get('roles', []).hasAny(['ADMIN']));
+      allow update: if isAdmin();
+      // Password reset unlinks the old login (never the admin's, except by the admin).
+      allow delete: if isAdmin() || (isLeader() && !resource.data.roles.hasAny(['ADMIN']));
+    }
+
+    // Phone number → member code, so members can log in with their phone.
+    // Single lookups only: the list cannot be enumerated.
+    // Also loginLookup/{memberCode} = { memberNumber, email }: the address the
+    // member code signs in with (their own e-mail, or an internal one).
+    // Readable one entry at a time so member-code login works.
+    match /loginLookup/{key} {
+      allow get: if true;
+      allow list: if false;
+      allow write: if canManageMembers();
+      // A member who has just signed in by e-mail points their own code at
+      // that login — only their own authenticated address is accepted.
+      allow create, update: if linked()
+        && get(userPath()).data.memberNumber == key
+        && request.resource.data.keys().hasOnly(['memberNumber', 'email'])
+        && request.resource.data.memberNumber == key
+        && request.resource.data.email == request.auth.token.email;
+    }
+
+    match /members/{id} {
+      allow get: if isStaff() || (linked() && id == myMemberId());
+      allow list: if isStaff();
+      // Only the admin creates members with staff roles or changes roles.
+      allow create: if isAdmin()
+        || (isLeader() && request.resource.data.get('roles', ['MEMBER']).hasOnly(['MEMBER']));
+      allow update: if isAdmin()
+        || (isLeader()
+            && !('roles' in request.resource.data.diff(resource.data).affectedKeys())
+            && (!('authUid' in request.resource.data.diff(resource.data).affectedKeys())
+                || !resource.data.get('roles', []).hasAny(['ADMIN'])))
+        || (canVerify() && onlyChanges(['summary']))
+        || (linked() && id == myMemberId()
+            && onlyChanges(['email', 'address', 'photoUrl', 'nominee', 'mustChangePassword', 'passwordChangedAt', 'emailLogin'])
+            && request.resource.data.get('mustChangePassword', false) == false);
+      allow delete: if isLeader();
+    }
+
+    match /accounts/{id} {
+      allow read: if isStaff() || owns(resource.data);
+      allow create: if canManageMembers();
+      allow update: if canManageMembers()
+        // verifying a payment credits the account
+        || (canVerify() && onlyChanges(['currentBalance', 'totalContributed', 'lastPaymentAt']));
+      allow delete: if isLeader();
+    }
+
+    // Monthly dues, one per member per month. Staff devices write them (new
+    // months, late fees, payments, waivers); a member may only ask for a
+    // late-fee waiver on their own month.
+    match /cycles/{id} {
+      allow read: if isStaff() || owns(resource.data);
+      allow create: if isStaff()
+        && request.resource.data.paid == 0
+        && request.resource.data.base is int;
+      allow update: if isStaff()
+        || (owns(resource.data)
+            && onlyChanges(['waiverStatus', 'waiverRequestReason', 'waiverRequestedAt'])
+            && request.resource.data.waiverStatus == 'PENDING');
+      allow delete: if isLeader();
+    }
+
+    // Public membership application form (no login).
+    match /applications/{id} {
+      allow create: if request.resource.data.status == 'PENDING'
+        && request.resource.data.keys().hasOnly([
+             'id', 'reference', 'name', 'phone', 'email', 'nid', 'dateOfBirth', 'address',
+             'accounts', 'nominee', 'photoUrl', 'status', 'submittedAt'])
+        && request.resource.data.accounts is int
+        && request.resource.data.accounts >= 1 && request.resource.data.accounts <= 10;
+      allow read: if isStaff();
+      allow update: if canManageMembers();
+      allow delete: if false;
+    }
+
+    match /payments/{id} {
+      // `resource == null`: a member may check whether their own idempotency
+      // key already exists before creating the payment.
+      allow get: if signedIn() && (resource == null || isStaff() || owns(resource.data));
+      allow list: if isStaff() || owns(resource.data);
+      allow create: if linked()
+        && request.resource.data.memberId == myMemberId()
+        && request.resource.data.status == 'PENDING_VERIFICATION'
+        && request.resource.data.amount is int
+        && request.resource.data.amount > 0;
+      // Only the accountant/president review payments; a verified payment is final.
+      allow update: if canVerify() && resource.data.status != 'VERIFIED';
+      allow delete: if false;
+    }
+
+    // One document per provider + transaction ID: blocks double submission.
+    match /transactionIds/{key} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if linked() && request.resource.data.memberId == myMemberId();
+      allow delete: if canVerify(); // a rejected ID may be resubmitted
+      allow update: if false;
+    }
+
+    // Append-only financial ledger.
+    match /ledger/{id} {
+      allow read: if isStaff() || owns(resource.data);
+      allow create: if canVerify();
+      allow update, delete: if false;
+    }
+
+    match /notifications/{id} {
+      allow read: if isStaff() || owns(resource.data);
+      allow create: if isStaff() || (linked() && request.resource.data.memberId == myMemberId());
+      allow update: if owns(resource.data) && onlyChanges(['read']);
+      allow delete: if false;
+    }
+
+    // Append-only audit trail.
+    match /auditLogs/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff() && request.resource.data.actorId == myMemberId();
+      allow update, delete: if false;
+    }
+
+    // DPS settings (president) and progress (updated by the final approver).
+    match /dpsAccounts/{id} {
+      allow read: if isStaff()
+        || (signedIn() && get(/databases/$(database)/documents/settings/system).data.visibility.totalDps == true);
+      allow create, delete: if isLeader();
+      allow update: if isLeader()
+        || (isStaff() && onlyChanges(['paidMonths', 'principal', 'profit', 'updatedAt']));
+    }
+
+    // The society's bank savings account details.
+    match /societyAccounts/{id} {
+      allow read: if isStaff();
+      allow write: if isLeader();
+    }
+
+    // Money the accountant moves into/out of the savings account or DPS.
+    // It counts only when every role in `requiredApprovals` (copied from
+    // settings/system.approvals.societyTransactions) has signed.
+    function approverAs(role) {
+      return hasAnyRole([role]) && resource.data.requiredApprovals.hasAny([role]);
+    }
+    function signsAs(role) {
+      return approverAs(role)
+        && request.resource.data.approvals.diff(resource.data.approvals).affectedKeys().hasOnly([role])
+        && request.resource.data.approvals[role].byId == myMemberId();
+    }
+    match /societyTransactions/{id} {
+      allow read: if isStaff();
+      allow create: if isStaff()
+        && request.resource.data.status == 'PENDING_APPROVAL'
+        && request.resource.data.createdById == myMemberId()
+        && request.resource.data.approvals.size() == 0
+        && request.resource.data.amount is int
+        && request.resource.data.amount > 0
+        && request.resource.data.requiredApprovals
+             == get(/databases/$(database)/documents/settings/system).data.approvals.societyTransactions;
+      allow update: if resource.data.status == 'PENDING_APPROVAL' && (
+        // reject (any required approver)
+        (request.resource.data.status == 'REJECTED'
+          && (approverAs('PRESIDENT') || approverAs('SECRETARY') || approverAs('ACCOUNTANT'))
+          && onlyChanges(['status', 'rejectReason', 'rejectedById', 'rejectedByName', 'rejectedAt']))
+        ||
+        // sign as one role; APPROVED only once every required role has signed
+        (onlyChanges(['approvals', 'status', 'approvedAt'])
+          && (signsAs('PRESIDENT') || signsAs('SECRETARY') || signsAs('ACCOUNTANT'))
+          && (request.resource.data.status == 'PENDING_APPROVAL'
+              || (request.resource.data.status == 'APPROVED'
+                  && request.resource.data.approvals.keys().hasAll(resource.data.requiredApprovals))))
+      );
+      allow delete: if false;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

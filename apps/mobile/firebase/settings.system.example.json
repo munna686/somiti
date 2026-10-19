@@ -1,0 +1,83 @@
+{
+  "org": {
+    "name": "Batch 18 Kshudra Sanchay",
+    "nameBn": "ব্যাচ ১৮ ক্ষুদ্র সঞ্চয়",
+    "phone": "+8801XXXXXXXXX",
+    "address": "",
+    "registrationNumber": ""
+  },
+  "contributionRules": [
+    { "effectiveFrom": "2026-01", "amount": 100000 }
+  ],
+  "dueDay": 10,
+  "lateFee": 5000,
+  "graceDays": 0,
+  "allowPartialPayment": true,
+  "approvals": {
+    "societyTransactions": ["PRESIDENT", "SECRETARY"]
+  },
+  "visibility": {
+    "totalSavings": false,
+    "totalDps": false,
+    "totalMemberDeposits": false,
+    "totalMembers": false
+  },
+  "paymentMethods": [
+    {
+      "method": "BKASH",
+      "enabled": false,
+      "accountNumber": null,
+      "accountName": null,
+      "walletType": "PERSONAL",
+      "requiresTransactionId": true,
+      "proofRequired": false,
+      "instructionsBn": [],
+      "instructionsEn": [],
+      "charge": { "bps": 0, "fixed": 0, "perAccount": 0, "min": 0, "max": null }
+    },
+    {
+      "method": "NAGAD",
+      "enabled": false,
+      "accountNumber": null,
+      "accountName": null,
+      "walletType": "PERSONAL",
+      "requiresTransactionId": true,
+      "proofRequired": false,
+      "instructionsBn": [],
+      "instructionsEn": [],
+      "charge": { "bps": 0, "fixed": 0, "perAccount": 0, "min": 0, "max": null }
+    },
+    {
+      "method": "ROCKET",
+      "enabled": false,
+      "accountNumber": null,
+      "accountName": null,
+      "walletType": "PERSONAL",
+      "requiresTransactionId": true,
+      "proofRequired": false,
+      "instructionsBn": [],
+      "instructionsEn": [],
+      "charge": { "bps": 0, "fixed": 0, "perAccount": 0, "min": 0, "max": null }
+    },
+    {
+      "method": "BANK_TRANSFER",
+      "enabled": false,
+      "accountNumber": null,
+      "accountName": null,
+      "requiresTransactionId": true,
+      "proofRequired": true,
+      "instructionsBn": [],
+      "instructionsEn": [],
+      "charge": { "bps": 0, "fixed": 0, "perAccount": 0, "min": 0, "max": null }
+    },
+    {
+      "method": "CASH",
+      "enabled": true,
+      "requiresTransactionId": false,
+      "proofRequired": false,
+      "instructionsBn": ["অ্যাকাউন্ট্যান্টের কাছে নগদ টাকা জমা দিন", "রসিদ নম্বর থাকলে লিখুন"],
+      "instructionsEn": ["Hand the cash to the Accountant", "Enter the receipt number if you have one"],
+      "charge": { "bps": 0, "fixed": 0, "perAccount": 0, "min": 0, "max": null }
+    }
+  ]
+}

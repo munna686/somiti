@@ -1,0 +1,40 @@
+# Secrets — never commit
+*firebase-adminsdk*.json
+service-account*.json
+**/android/key.properties
+**/android/app/*.jks
+**/android/app/*.keystore
+.env
+.env.*
+!.env.example
+**/firebase/settings.system.json
+
+# Firebase admin tool output
+**/firebase/tools/backups/
+**/firebase/tools/out/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Logs (Firestore emulator, etc.)
+*.log
+
+# Flutter / Dart (also covered in apps/mobile/.gitignore)
+.dart_tool/
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+**/android/local.properties
+**/android/.gradle/
+**/android/.kotlin/
+
+# Editors
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,12 @@
+{
+  "name": "somiti-firebase-tools",
+  "private": true,
+  "description": "One-off admin scripts for the Sanchay Samiti Firebase project (run locally with the service-account key).",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "nodemailer": "^6.10.1"
+  }
+}

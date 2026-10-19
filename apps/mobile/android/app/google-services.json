@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "234881676379",
+    "project_id": "batch18-somiti-53dc7",
+    "storage_bucket": "batch18-somiti-53dc7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:234881676379:android:cd24841207e316ddcb7b7e",
+        "android_client_info": {
+          "package_name": "bd.somiti.somiti_mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAmHVLV7zkTKxG2BiQN8uHFt4ejq_Oia_M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:234881676379:android:42ab893e06103b50cb7b7e",
+        "android_client_info": {
+          "package_name": "com.example.somiti_mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAmHVLV7zkTKxG2BiQN8uHFt4ejq_Oia_M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
