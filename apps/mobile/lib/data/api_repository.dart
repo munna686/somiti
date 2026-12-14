@@ -257,6 +257,14 @@ class ApiSamitiRepository implements SamitiRepository {
   Future<void> markNotificationRead(String id) =>
       _call(() => _dio.post('/notifications/$id/read'), (_) {});
 
+  @override
+  Future<void> savePushToken(String token, String platform) =>
+      _call(() => _dio.post('/push-tokens', data: {'token': token, 'platform': platform}), (_) {});
+
+  @override
+  Future<void> removePushToken(String token) =>
+      _call(() => _dio.delete('/push-tokens/${Uri.encodeComponent(token)}'), (_) {});
+
   // --- profile & applications -------------------------------------------------
 
   @override
@@ -418,6 +426,26 @@ class ApiSamitiRepository implements SamitiRepository {
       _call(() => _dio.patch('/settings/visibility', data: visibility.toJson()), (_) {});
 
   @override
+  Future<int> sendNotice(NoticeRequest request) => _call(
+        () => _dio.post('/admin/notices', data: {
+          'title': request.title,
+          'body': request.body,
+          if (request.memberIds != null) 'memberIds': request.memberIds,
+        }),
+        (d) => (_map(d)['recipientCount'] as num?)?.toInt() ?? 0,
+      );
+
+  @override
+  Future<List<SentNotice>> sentNotices() => _call(
+        () => _dio.get('/admin/notices'),
+        (d) => _items(_map(d)['items']).map(SentNotice.fromJson).toList(),
+      );
+
+  @override
+  Future<void> updateReminderSettings(ReminderSettings settings) =>
+      _call(() => _dio.patch('/settings/reminders', data: settings.toJson()), (_) {});
+
+  @override
   Future<Paged<AuditLogEntry>> auditLog({String? cursor}) => _call(
         () => _dio.get('/audit-logs', queryParameters: _q({'cursor': cursor})),
         (d) => Paged.fromJson(_map(d), AuditLogEntry.fromJson),
@@ -458,6 +486,15 @@ class ApiSamitiRepository implements SamitiRepository {
           requiredApprovals: (j['requiredApprovals'] as List).map(UserRole.from).toList(),
           transactions: (j['transactions'] as List)
               .map((t) => SocietyTransaction.fromJson((t as Map).cast<String, dynamic>()))
+              .toList(),
+          investments: (j['investments'] as List? ?? const [])
+              .map((t) => Investment.fromJson((t as Map).cast<String, dynamic>()))
+              .toList(),
+          investmentAdjustments: (j['investmentAdjustments'] as List? ?? const [])
+              .map((t) => InvestmentAdjustment.fromJson((t as Map).cast<String, dynamic>()))
+              .toList(),
+          expenses: (j['expenses'] as List? ?? const [])
+              .map((t) => SocietyExpense.fromJson((t as Map).cast<String, dynamic>()))
               .toList(),
         );
       });
@@ -516,4 +553,90 @@ class ApiSamitiRepository implements SamitiRepository {
   Future<void> updateTransactionApprovers(List<UserRole> roles) => _call(
       () => _dio.patch('/settings/approvals', data: {'societyTransactions': roles.map((r) => r.wire).toList()}),
       (_) {});
+
+  // --- Investments ---
+
+  @override
+  Future<List<Investment>> investments() => _call(() => _dio.get('/society/investments'), (d) {
+        final list = (d as List).cast<Map<String, dynamic>>();
+        return list.map(Investment.fromJson).toList();
+      });
+
+  @override
+  Future<void> recordInvestment(InvestmentRequest r) async {
+    final form = FormData.fromMap({
+      'name': r.name,
+      'type': r.type.wire,
+      'provider': r.provider,
+      'accountNumber': r.accountNumber,
+      'principalAmount': r.principalAmount,
+      'startDate': r.startDate.toUtc().toIso8601String(),
+      'maturityDate': r.maturityDate.toUtc().toIso8601String(),
+      if (r.expectedRateBps != null) 'expectedRateBps': r.expectedRateBps,
+      if (r.expectedMaturityAmount != null) 'expectedMaturityAmount': r.expectedMaturityAmount,
+      if (r.reference != null) 'reference': r.reference,
+      if (r.note != null) 'note': r.note,
+      if (r.proofFilePath != null) 'proof': await MultipartFile.fromFile(r.proofFilePath!),
+    });
+    return _call(() => _dio.post('/society/investments', data: form), (_) {});
+  }
+
+  @override
+  Future<void> approveInvestment(String id) =>
+      _call(() => _dio.post('/society/investments/$id/approve'), (_) {});
+
+  @override
+  Future<void> rejectInvestment(String id, String reason) =>
+      _call(() => _dio.post('/society/investments/$id/reject', data: {'reason': reason}), (_) {});
+
+  @override
+  Future<List<InvestmentAdjustment>> investmentAdjustments(String investmentId) =>
+      _call(() => _dio.get('/society/investments/$investmentId/adjustments'), (d) {
+        final list = (d as List).cast<Map<String, dynamic>>();
+        return list.map(InvestmentAdjustment.fromJson).toList();
+      });
+
+  @override
+  Future<void> recordInvestmentAdjustment(InvestmentAdjustmentRequest r) async {
+    final form = FormData.fromMap({
+      'investmentId': r.investmentId,
+      'type': r.type.wire,
+      'amount': r.amount,
+      'month': r.month,
+      'date': r.date.toUtc().toIso8601String(),
+      if (r.reference != null) 'reference': r.reference,
+      if (r.note != null) 'note': r.note,
+      if (r.proofFilePath != null) 'proof': await MultipartFile.fromFile(r.proofFilePath!),
+    });
+    return _call(() => _dio.post('/society/investments/${r.investmentId}/adjustments', data: form), (_) {});
+  }
+
+  @override
+  Future<void> approveInvestmentAdjustment(String id) =>
+      _call(() => _dio.post('/society/investment-adjustments/$id/approve'), (_) {});
+
+  @override
+  Future<void> rejectInvestmentAdjustment(String id, String reason) =>
+      _call(() => _dio.post('/society/investment-adjustments/$id/reject', data: {'reason': reason}), (_) {});
+
+  @override
+  Future<void> recordExpense(SocietyExpenseRequest r) async {
+    final form = FormData.fromMap({
+      'head': r.head.wire,
+      'amount': r.amount,
+      'month': r.month,
+      'date': r.date.toUtc().toIso8601String(),
+      if (r.description != null) 'description': r.description,
+      if (r.reference != null) 'reference': r.reference,
+      if (r.proofFilePath != null) 'proof': await MultipartFile.fromFile(r.proofFilePath!),
+    });
+    return _call(() => _dio.post('/society/expenses', data: form), (_) {});
+  }
+
+  @override
+  Future<void> approveExpense(String id) => _call(() => _dio.post('/society/expenses/$id/approve'), (_) {});
+
+  @override
+  Future<void> rejectExpense(String id, String reason) =>
+      _call(() => _dio.post('/society/expenses/$id/reject', data: {'reason': reason}), (_) {});
 }

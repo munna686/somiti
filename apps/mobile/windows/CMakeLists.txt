@@ -1,4 +1,7 @@
 # Project-level configuration.
+# CMake 4 (Visual Studio 2026) refuses projects that declare a minimum below
+# 3.5, and the Firebase C++ SDK (firebase_core) still declares 3.1.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 cmake_minimum_required(VERSION 3.14)
 project(somiti_mobile LANGUAGES CXX)
 

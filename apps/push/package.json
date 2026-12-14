@@ -1,0 +1,11 @@
+{
+  "name": "somiti-push",
+  "private": true,
+  "description": "Push sender for the Sanchay Samiti app (free Vercel serverless function, FCM).",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

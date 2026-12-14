@@ -19,6 +19,8 @@ All money values are **integer paisa** (৳1,000 = `100000`).
 | `paymentMethods[]` | yes | Wallet or bank number, number type, on/off, proof required, and `charge` |
 | `paymentMethods[].charge` | no (missing = free) | `{bps, fixed, perAccount, min, max}`. `bps` 200 = 2%. The charge is `fixed + perAccount × accounts + due × bps / 10000`, clamped to `min`/`max` |
 | `visibility` | no (missing = all hidden) | Which society totals members see: `totalSavings`, `totalDps`, `totalMemberDeposits`, `totalMembers` |
+| `reminders` | no (missing = on, from the 1st, 10:00, late every 3 days) | `{enabled, startDay, hour, lateEveryDays}`: contribution reminders each phone schedules itself, daily from `startDay` until the deadline, then after the late fee. Edited in **Admin → Notices** |
+| `pushEndpoint` | no (missing = no push, inbox only) | URL of the push sender, e.g. `https://somiti-push.vercel.app/api/send`. See [apps/push](../../push/README.md) |
 
 After the document exists, the **president** can change everything from **Admin → Settings**:
 - **Payment methods:** number, personal or merchant, on/off, proof required, and the charge.
@@ -31,7 +33,7 @@ DPS accounts live in the `dpsAccounts` collection. Members see them only when `v
 
 ## 2. Collections the app uses
 
-`settings`, `members`, `accounts`, `applications`, `payments`, `transactionIds` (one document per provider + transaction ID, which blocks duplicates), `ledger`, `notifications`, `auditLogs`, `dpsAccounts`.
+`settings`, `members`, `accounts`, `applications`, `payments`, `transactionIds` (one document per provider + transaction ID, which blocks duplicates), `ledger`, `notifications`, `auditLogs`, `dpsAccounts`, `notices` (sent from Admin → Notices; each member gets a copy in `notifications`), `pushTokens` (one per phone, read only by the push sender), `pushEvents` (written only by the push sender, so each event is pushed once).
 
 ## 3. Security (free Spark plan)
 

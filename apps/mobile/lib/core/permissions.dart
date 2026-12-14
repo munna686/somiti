@@ -17,6 +17,27 @@ enum Permission {
   resetPasswords,
   recordSocietyTransactions,
   approveSocietyTransactions,
+  sendNotices,
+
+  /// Ask for an investment: the accountant only.
+  recordInvestments,
+
+  /// Record what an approved investment returns (profit, withdrawal, final
+  /// settlement): the accountant, the president or the secretary. Each entry
+  /// then needs an approval from someone else.
+  recordInvestmentEntries,
+
+  /// Approve or reject an investment request or entry: the president or the
+  /// secretary; one approval is enough.
+  approveInvestments,
+
+  /// Record a society expense (refreshment, donation, new book…): the
+  /// accountant, the president or the secretary.
+  recordExpenses,
+
+  /// Approve or reject an expense: the president or the secretary, never the
+  /// person who recorded it; one approval is enough.
+  approveExpenses,
 }
 
 const _leaders = {UserRole.president, UserRole.secretary, UserRole.admin};
@@ -36,7 +57,16 @@ const _matrix = <Permission, Set<UserRole>>{
   // Who must actually approve a given transaction is a setting
   // (settings/system.approvals.societyTransactions); this only gates the UI.
   Permission.approveSocietyTransactions: _staff,
+  Permission.sendNotices: _leaders,
+  Permission.recordInvestments: {UserRole.accountant, ...investmentApprovers},
+  Permission.recordInvestmentEntries: {UserRole.accountant, ...investmentApprovers},
+  Permission.approveInvestments: investmentApprovers,
+  Permission.recordExpenses: {UserRole.accountant, ...investmentApprovers},
+  Permission.approveExpenses: investmentApprovers,
 };
+
+/// Either one of these approves an investment; one approval is enough.
+const investmentApprovers = {UserRole.president, UserRole.secretary};
 
 /// Leaders reset anyone's password except the admin's, which only the admin can.
 bool canResetPasswordOf(Iterable<UserRole> actor, Iterable<UserRole> target) {

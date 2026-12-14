@@ -221,6 +221,53 @@ class S {
   String get registrationNo => t('নিবন্ধন নম্বর', 'Registration no.');
   String get contactSociety => t('সমিতির যোগাযোগ', 'Society contact');
 
+  // Phone reminders (scheduled on the device)
+  String get reminderTitle => t('মাসিক জমার কথা মনে আছে?', 'Monthly contribution reminder');
+  String get reminderLastDayTitle => t('আজ জমার শেষ দিন', 'Today is the last day to pay');
+  String reminderBody(String what, String deadline, int daysLeft, String? fee) {
+    final left = daysLeft == 0 ? t('আজই শেষ দিন', 'today is the last day') : t('আর $daysLeft দিন বাকি', '$daysLeft days left');
+    final after = fee == null ? '' : t(' এরপর $fee বিলম্ব ফি যোগ হবে।', ' After that a $fee late fee is added.');
+    return t('$what — $deadline-এর মধ্যে জমা দিন, $left।$after', '$what — pay by $deadline, $left.$after');
+  }
+
+  String get reminderLateTitle => t('বিলম্ব ফি যোগ হয়েছে', 'Late fee added');
+  String reminderLateBody(String month, String fee, String? owed) => t(
+        '$month-এর শেষ তারিখ পার হয়েছে, $fee বিলম্ব ফি যোগ হয়েছে।${owed == null ? '' : ' মোট বকেয়া $owed।'} দ্রুত পরিশোধ করুন। (পরিশোধ করে থাকলে এই বার্তা উপেক্ষা করুন।)',
+        'The $month deadline has passed and a $fee late fee was added.${owed == null ? '' : ' Total due $owed.'} Please pay soon. (Ignore this if you have paid.)',
+      );
+
+  // Notices (admin)
+  String get notices => t('নোটিশ', 'Notices');
+  String get noticesSubtitle => t('সবাইকে বা নির্দিষ্ট সদস্যকে নোটিশ ও রিমাইন্ডার', 'Notices to everyone or to chosen members, and reminders');
+  String get newNotice => t('নতুন নোটিশ', 'New notice');
+  String get noticeTitle => t('শিরোনাম', 'Title');
+  String get noticeBody => t('নোটিশের বিষয়', 'Message');
+  String get noticeToAll => t('সব সক্রিয় সদস্য', 'All active members');
+  String get noticeToSelected => t('নির্দিষ্ট সদস্য', 'Chosen members');
+  String get chooseMembers => t('সদস্য বাছাই করুন', 'Choose members');
+  String chosenMembers(int n) => t('$n জন বাছাই করা হয়েছে', '$n chosen');
+  String get sendNotice => t('নোটিশ পাঠান', 'Send notice');
+  String sendNoticeConfirm(String to) =>
+      t('$to-কে নোটিশটি পাঠাবেন? তাঁদের ফোনে নোটিফিকেশন যাবে।', 'Send this notice to $to? Their phones will be notified.');
+  String noticeSent(int n) => t('$n জনকে নোটিশ পাঠানো হয়েছে', 'Notice sent to $n members');
+  String get sentNotices => t('পাঠানো নোটিশ', 'Sent notices');
+  String get noSentNotices => t('এখনও কোনো নোটিশ পাঠানো হয়নি', 'No notices sent yet');
+  String noticeAudience(bool all, int n) => all ? t('সবাই ($n জন)', 'Everyone ($n)') : t('$n জন সদস্য', '$n members');
+  String sentBy(String name) => t('পাঠিয়েছেন: $name', 'Sent by $name');
+  String get done => t('ঠিক আছে', 'Done');
+
+  String get reminderSettings => t('জমার রিমাইন্ডার', 'Contribution reminders');
+  String get reminderSettingsHint => t(
+      'প্রত্যেক সদস্যের ফোনে নিজে থেকেই আসে, ইন্টারনেট না থাকলেও। জমা দেওয়া বা যাচাইয়ের অপেক্ষায় থাকলে আর আসে না।',
+      'Shown by each member\'s phone, even offline. They stop once the month is paid or waiting for verification.');
+  String get remindersOn => t('রিমাইন্ডার চালু', 'Reminders on');
+  String get reminderStartDay => t('প্রতিদিন রিমাইন্ডার শুরু (মাসের তারিখ)', 'Daily reminders start on day');
+  String get reminderHour => t('কয়টায় আসবে (২৪ ঘণ্টা)', 'Time of day (24-hour)');
+  String get reminderLateEvery => t('জরিমানার পর কত দিন পরপর (০ = একবার)', 'After the late fee, every N days (0 = once)');
+  String reminderSummary(int start, int due, int hour) => t(
+      'প্রতি মাসের $start তারিখ থেকে শেষ তারিখ ($due) পর্যন্ত প্রতিদিন $hour:00-এ',
+      'Every day from the ${start}th to the deadline (${due}th) at $hour:00');
+
   // Deadlines, arrears, late fees
   String dueNotice(String date, String fee) =>
       t('$date-এর মধ্যে পরিশোধ করুন। এরপর $fee বিলম্ব ফি যোগ হবে।', 'Pay by $date. After that a $fee late fee is added.');
@@ -469,10 +516,10 @@ class S {
   String get rejectedOk => t('প্রত্যাখ্যান করা হয়েছে', 'Rejected');
   String get configureFirst =>
       t('আগে সেটিংস → সঞ্চয় ও ডিপিএস-এ তথ্য দিন', 'Set this up first in Settings → Savings & DPS');
-  String get approversSetting => t('কার কার অনুমোদন লাগবে', 'Who must approve');
+  String get approversSetting => t('কে অনুমোদন দিতে পারবেন', 'Who can approve');
   String get approversHelp => t(
-      'অ্যাকাউন্ট্যান্টের দেওয়া সঞ্চয়/ডিপিএস এন্ট্রি এখানে বাছাই করা সবাই অনুমোদন দিলে তবেই হিসাবে ধরা হবে।',
-      'Savings/DPS entries by the accountant count only after everyone selected here approves.');
+      'ব্যাংক জমা / ডিপিএস এন্ট্রি এখানে বাছাই করা যেকোনো একজন অনুমোদন দিলেই হিসাবে ধরা হবে। যিনি এন্ট্রি দেন, তিনি নিজে অনুমোদন দিতে পারেন না।',
+      'A bank/DPS entry counts once any one role selected here approves it. Whoever records it cannot approve it.');
   String get bankName => t('ব্যাংকের নাম', 'Bank name');
   String get branch => t('শাখা', 'Branch');
   String get openingBalance => t('শুরুর ব্যালেন্স (৳)', 'Opening balance (৳)');
@@ -491,6 +538,154 @@ class S {
         SocietyTxStatus.approved => t('অনুমোদিত', 'Approved'),
         SocietyTxStatus.rejected => t('প্রত্যাখ্যাত', 'Rejected'),
       };
+
+  // Investments & adjustments
+  String get investments => t('বিনিয়োগ', 'Investments');
+  String get newInvestment => t('নতুন বিনিয়োগ', 'New investment');
+  String get totalInvestments => t('মোট বিনিয়োগ', 'Total investments');
+  String get totalInvestmentProfits => t('বিনিয়োগ থেকে মোট মুনাফা', 'Total profit from investments');
+  String get activeInvestments => t('চলমান বিনিয়োগ', 'Active investments');
+  String get investmentName => t('বিনিয়োগের নাম', 'Investment name');
+  String get investmentProvider => t('প্রতিষ্ঠান / ব্যাংক', 'Institution / Bank');
+  String get investmentAccountNumber => t('অ্যাকাউন্ট / সার্টিফিকেট নম্বর', 'Account / Certificate no.');
+  String get principalAmount => t('মূল বিনিয়োগ (টাকা)', 'Principal amount');
+  String get expectedProfitRate => t('প্রত্যাশিত মুনাফার হার (%)', 'Expected profit rate (%)');
+  String get expectedMaturityAmount => t('মেয়াদপূর্তিতে প্রত্যাশিত টাকা', 'Expected maturity amount');
+  String get noInvestments => t('এখনও কোনো বিনিয়োগ যোগ করা হয়নি', 'No investments added yet');
+  String get adjustments => t('সমন্বয় / মুনাফা', 'Adjustments / Profit');
+  String get newAdjustment => t('সমন্বয় / মুনাফা যোগ', 'Add adjustment / profit');
+  String get noAdjustments => t('এখনও কোনো সমন্বয় বা মুনাফা যোগ করা হয়নি', 'No adjustments or profit recorded yet');
+  String get adjustmentType => t('সমন্বয়ের ধরন', 'Adjustment type');
+  String get selectInvestment => t('বিনিয়োগ বাছাই করুন', 'Select investment');
+  String get currentValuation => t('বর্তমান স্থিতি', 'Current valuation');
+  String get profitEarned => t('অর্জিত মুনাফা', 'Profit earned');
+  String get totalInvested => t('মোট লাগানো টাকা (মূল + বাড়তি খরচ)', 'Total put in (principal + extra costs)');
+  String get totalReturned => t('এ পর্যন্ত ফেরত এসেছে', 'Returned so far');
+  String get finalProfit => t('চূড়ান্ত লাভ', 'Final profit');
+  String get finalLoss => t('চূড়ান্ত ক্ষতি', 'Final loss');
+  String get investmentsSubtitle => t('গরু, FDR, সঞ্চয়পত্র ইত্যাদি · লাভ-ক্ষতি', 'Cows, FDRs, savings certificates · profit and loss');
+  String get onlyAccountantRequests =>
+      t('অ্যাকাউন্ট্যান্ট, সভাপতি বা সেক্রেটারি বিনিয়োগের আবেদন বা এন্ট্রি দিতে পারেন। যিনি দেন, তিনি ছাড়া সভাপতি বা সেক্রেটারির অন্য একজন অনুমোদন দেন।',
+          'The accountant, president or secretary can request an investment or record an entry. The president or secretary who did not record it approves.');
+  String get investmentRequestHint =>
+      t('আবেদনকারী ছাড়া সভাপতি বা সেক্রেটারির একজন অনুমোদন দেন', 'Approved by the president or secretary who did not request it');
+  String investmentRequested(String who) =>
+      t('আবেদন পাঠানো হয়েছে। $who অনুমোদন দিলে বিনিয়োগ চালু হবে।', 'Request sent. It starts once the $who approves.');
+  String investmentEntrySubmitted(String who) => t('এন্ট্রি পাঠানো হয়েছে। $who (আপনি ছাড়া অন্য কেউ) অনুমোদন দিলে হিসাবে যোগ হবে।',
+      'Entry sent. It counts once the $who (someone other than you) approves.');
+  String get finalSettlementWarning => t(
+      'এটাই শেষ এন্ট্রি: ব্যাংক থেকে মোট যত টাকা ফেরত এসেছে (মূল + মুনাফা) লিখুন। অনুমোদন হলে বিনিয়োগটি বন্ধ হয়ে যাবে, পরে আর এন্ট্রি দেওয়া যাবে না।',
+      'This is the last entry: enter the total returned (principal + profit). Once approved, the investment closes; no more entries after it.');
+  String get settlementClosesOnApproval =>
+      t('চূড়ান্ত নিষ্পত্তি: অনুমোদন দিলে বিনিয়োগটি বন্ধ হয়ে যাবে।', 'Final settlement: approving it closes the investment.');
+  String get ownEntryNeedsOther =>
+      t('এটা আপনার দেওয়া এন্ট্রি, তাই অন্য কেউ অনুমোদন দেবেন।', 'You recorded this entry, so someone else must approve it.');
+
+  String investmentType(InvestmentType x) => switch (x) {
+        InvestmentType.fixedDeposit => t('স্থায়ী আমানত (FDR)', 'Fixed Deposit (FDR)'),
+        InvestmentType.savingsScheme => t('সঞ্চয় প্রকল্প', 'Savings Scheme'),
+        InvestmentType.mutualFund => t('মিউচুয়াল ফান্ড / শেয়ার', 'Mutual Fund / Equities'),
+        InvestmentType.livestock => t('পশু পালন (গরু, ছাগল)', 'Livestock (cows, goats)'),
+        InvestmentType.other => t('অন্যান্য বিনিয়োগ', 'Other investment'),
+      };
+
+  String investmentStatus(InvestmentStatus x) => switch (x) {
+        InvestmentStatus.pending => t('অনুমোদনের অপেক্ষায়', 'Awaiting approval'),
+        InvestmentStatus.active => t('চলমান', 'Active'),
+        InvestmentStatus.matured => t('মেয়াদোত্তীর্ণ', 'Matured'),
+        InvestmentStatus.closed => t('বন্ধ', 'Closed'),
+        InvestmentStatus.rejected => t('প্রত্যাখ্যাত', 'Rejected'),
+        InvestmentStatus.liquidated => t('নগদায়িত', 'Liquidated'),
+      };
+
+  String investmentAdjustmentType(InvestmentAdjustmentType x) => switch (x) {
+        InvestmentAdjustmentType.profitBenefit => t('মুনাফা / লভ্যাংশ লাভ (সঞ্চয়ে জমা)', 'Profit / Benefit payout (to savings)'),
+        InvestmentAdjustmentType.profitReinvested => t('মুনাফা পুনঃবিনিয়োগ', 'Reinvested profit'),
+        InvestmentAdjustmentType.partialWithdrawal => t('আংশিক মূলধন ফেরত (সঞ্চয়ে জমা)', 'Partial withdrawal (to savings)'),
+        InvestmentAdjustmentType.feeCharge => t('ব্যাংক চার্জ / কর কর্তন', 'Fee / tax deduction'),
+        InvestmentAdjustmentType.maturitySettlement => t('চূড়ান্ত নিষ্পত্তি — টাকা ফেরত, বিনিয়োগ বন্ধ', 'Final settlement — money back, closes it'),
+        InvestmentAdjustmentType.extraCost => t('বাড়তি খরচ (সঞ্চয় থেকে: খাবার, চিকিৎসা ইত্যাদি)', 'Extra cost from savings (feed, vet, etc.)'),
+        InvestmentAdjustmentType.otherAdjustment => t('অন্যান্য সমন্বয়', 'Other adjustment'),
+      };
+
+  String investmentAdjustmentStatus(InvestmentAdjustmentStatus x) => switch (x) {
+        InvestmentAdjustmentStatus.pending => t('অনুমোদনের অপেক্ষায়', 'Awaiting approval'),
+        InvestmentAdjustmentStatus.approved => t('অনুমোদিত', 'Approved'),
+        InvestmentAdjustmentStatus.rejected => t('প্রত্যাখ্যাত', 'Rejected'),
+      };
+
+  // --- Society expenses -----------------------------------------------------
+  String get expenses => t('সমিতির খরচ', 'Society expenses');
+  String get expensesSubtitle =>
+      t('আপ্যায়ন, দান, নতুন খাতা, বার্ষিক চার্জ ইত্যাদি', 'Entertainment, donations, books, annual charges, etc.');
+  String get newExpense => t('নতুন খরচ', 'New expense');
+  String get expenseHeadLabel => t('খরচের খাত', 'Expense head');
+  String get expenseDescription => t('বিবরণ (কী কেনা / কাকে দেওয়া)', 'Description (what / to whom)');
+  String get receiptOrVoucher => t('রসিদ / ভাউচার নম্বর', 'Receipt / voucher no.');
+  String get receiptPhoto => t('রসিদের ছবি', 'Receipt photo');
+  String get expenseDate => t('খরচের তারিখ', 'Date of expense');
+  String get noExpenses => t('এখনও কোনো খরচ এন্ট্রি নেই', 'No expenses recorded yet');
+  String get expensesHint => t(
+      'কমিটির যে কেউ খরচ এন্ট্রি দিতে পারেন। সভাপতি বা সেক্রেটারির একজন অনুমোদন দিলে টাকাটা সঞ্চয় থেকে বাদ যায়। যিনি এন্ট্রি দেন, তিনি নিজে অনুমোদন দিতে পারেন না।',
+      'Any committee member can record an expense. Once the president or the secretary approves it, it comes out of savings. Whoever records it cannot approve it.');
+  String expenseSubmitted(String who) =>
+      t('খরচ এন্ট্রি জমা হয়েছে। $who-এর অনুমোদনের পর হিসাবে যোগ হবে।', 'Expense submitted. It counts once the $who approves it.');
+  String get approvedHistory => t('অনুমোদিত ও বাতিল এন্ট্রি', 'Approved and rejected entries');
+  String expenseHead(ExpenseHead x) => switch (x) {
+        ExpenseHead.entertainment => t('আপ্যায়ন', 'Entertainment'),
+        ExpenseHead.refreshment => t('নাশতা / রিফ্রেশমেন্ট', 'Refreshments'),
+        ExpenseHead.donation => t('দান / অনুদান', 'Donation'),
+        ExpenseHead.newBook => t('নতুন খাতা / রেজিস্টার', 'New book / register'),
+        ExpenseHead.stationery => t('স্টেশনারি (কলম, কাগজ, ফাইল)', 'Stationery'),
+        ExpenseHead.printing => t('ছাপা / ফটোকপি', 'Printing / photocopy'),
+        ExpenseHead.annualCharge => t('বার্ষিক চার্জ / নবায়ন ফি', 'Annual charge / renewal'),
+        ExpenseHead.registrationFee => t('নিবন্ধন / সরকারি ফি', 'Registration / govt. fee'),
+        ExpenseHead.auditFee => t('অডিট ফি', 'Audit fee'),
+        ExpenseHead.meeting => t('সভা / অনুষ্ঠান', 'Meeting / event'),
+        ExpenseHead.transport => t('যাতায়াত', 'Transport'),
+        ExpenseHead.communication => t('মোবাইল / ইন্টারনেট / এসএমএস', 'Phone / internet / SMS'),
+        ExpenseHead.gift => t('উপহার / সম্মাননা', 'Gift / award'),
+        ExpenseHead.honorarium => t('সম্মানী', 'Honorarium'),
+        ExpenseHead.memberWelfare => t('সদস্য কল্যাণ / সাহায্য', 'Member welfare / aid'),
+        ExpenseHead.repair => t('মেরামত', 'Repair'),
+        ExpenseHead.other => t('অন্যান্য', 'Other'),
+      };
+
+  // --- Menu sections and report ------------------------------------------
+  String get entriesAndApprovals => t('এন্ট্রি ও অনুমোদন', 'Entries and approvals');
+  String get reportsSection => t('রিপোর্ট', 'Reports');
+  String get bankAndDps => t('ব্যাংক জমা ও ডিপিএস', 'Bank deposits & DPS');
+  String get bankAndDpsSubtitle =>
+      t('সঞ্চয় হিসাবে জমা, ডিপিএস কিস্তি, ব্যাংক চার্জ', 'Savings deposits, DPS installments, bank charges');
+  String get financeReport => t('আর্থিক রিপোর্ট', 'Financial report');
+  String get financeReportSubtitle =>
+      t('সঞ্চয়ের হিসাব, ডিপিএস, বিনিয়োগ, খরচ — শুধু দেখার জন্য', 'Savings, DPS, investments, expenses — view only');
+  String get savingsHowCalculated => t('সঞ্চয় হিসাবের ব্যালেন্স যেভাবে এল', 'How the savings balance adds up');
+  String get openingBalanceLine => t('শুরুর ব্যালেন্স (সেটিংস থেকে)', 'Opening balance (from Settings)');
+  String get depositsLine => t('ব্যাংকে জমা', 'Bank deposits');
+  String get dpsLine => t('ডিপিএস কিস্তিতে গেছে', 'Paid into DPS');
+  String get bankChargesLine => t('ব্যাংক চার্জ', 'Bank charges');
+  String get investedLine => t('বিনিয়োগে গেছে', 'Invested');
+  String get investmentReturnsLine => t('বিনিয়োগ থেকে ফেরত / মুনাফা', 'Returned from investments');
+  String get investmentCostsLine => t('বিনিয়োগের বাড়তি খরচ', 'Investment extra costs');
+  String get expensesLine => t('সমিতির খরচ', 'Society expenses');
+  String get balanceNow => t('এখনকার ব্যালেন্স', 'Balance now');
+  String get negativeBalanceTitle => t('ব্যালেন্স মাইনাস কেন?', 'Why is the balance negative?');
+  String negativeBalanceBody(String dps) => t(
+      'অ্যাপে ডিপিএসে যাওয়া টাকা ($dps) আছে, কিন্তু সেই টাকা ব্যাংকে কবে কত জমা হয়েছিল তা নেই। তাই হিসাবটা মাইনাস দেখাচ্ছে — আসলে টাকা হারায়নি। ঠিক করতে: সেটিংস → সঞ্চয় হিসাব → "শুরুর ব্যালেন্স"-এ এমন অঙ্ক দিন যাতে "এখনকার ব্যালেন্স" ব্যাংক স্টেটমেন্টের সাথে মেলে, অথবা পুরনো ব্যাংক জমাগুলো এন্ট্রি দিন।',
+      'The app has the money that went into DPS ($dps) but not the bank deposits it came from, so the balance shows negative — no money is lost. To fix it: Settings → Savings account → set "Opening balance" so that "Balance now" matches the bank statement, or record the old bank deposits.');
+  String get dpsReport => t('ডিপিএস', 'DPS');
+  String get dpsPaidSoFar => t('এ পর্যন্ত জমা', 'Paid so far');
+  String get investmentsReport => t('বিনিয়োগ', 'Investments');
+  String get runningNow => t('চালু বিনিয়োগে আছে', 'In running investments');
+  String get closedInvestments => t('বন্ধ বিনিয়োগ', 'Closed investments');
+  String get expensesByHead => t('খাত অনুযায়ী খরচ', 'Expenses by head');
+  String get totalExpenses => t('মোট খরচ', 'Total expenses');
+  String get year => t('বছর', 'Year');
+  String get allYears => t('সব বছর', 'All years');
+  String get waitingApprovalNote =>
+      t('অনুমোদনের অপেক্ষায় থাকা এন্ট্রি এই রিপোর্টে ধরা হয়নি।', 'Entries awaiting approval are not counted here.');
+  String get seeReport => t('পুরো হিসাব দেখুন: আরও → আর্থিক রিপোর্ট', 'Full figures: More → Financial report');
   String get enabled => t('চালু', 'On');
   String get disabled => t('বন্ধ', 'Off');
   String get walletNumber => t('নম্বর', 'Number');

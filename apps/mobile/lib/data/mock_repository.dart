@@ -127,6 +127,8 @@ class MockSamitiRepository implements SamitiRepository {
   final _inbox = <String, List<AppNotification>>{};
   final _applications = <MembershipApplication>[];
   final _audit = <AuditLogEntry>[];
+  final _notices = <SentNotice>[];
+  var _reminders = const ReminderSettings();
 
   /// provider + normalised transaction ID; the DB equivalent is a unique index.
   final _usedTransactionIds = <String>{};
@@ -531,6 +533,7 @@ class MockSamitiRepository implements SamitiRepository {
         lateFee: _lateFee,
         graceDays: _graceDays,
         visibility: _visibility,
+        reminders: _reminders,
       );
 
   // --- ledger posting ----------------------------------------------------------
@@ -1167,6 +1170,9 @@ class MockSamitiRepository implements SamitiRepository {
   DpsConfig? _dpsCfg;
   var _txApprovers = [UserRole.president, UserRole.secretary];
   final _societyTxs = <SocietyTransaction>[];
+  final _investments = <Investment>[];
+  final _investmentAdjustments = <InvestmentAdjustment>[];
+  final _expenses = <SocietyExpense>[];
 
   SocietyFunds _funds() => SocietyFunds(
         savings: _savingsCfg,
@@ -1176,6 +1182,9 @@ class MockSamitiRepository implements SamitiRepository {
             final byMonth = b.month.compareTo(a.month);
             return byMonth != 0 ? byMonth : b.createdAt.compareTo(a.createdAt);
           }),
+        investments: [..._investments]..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        investmentAdjustments: [..._investmentAdjustments]..sort((a, b) => b.createdAt.compareTo(a.createdAt)),
+        expenses: [..._expenses]..sort((a, b) => b.date.compareTo(a.date)),
       );
 
   /// Six months of history: collections deposited, then ৳10,000 moved to DPS.
@@ -1224,6 +1233,55 @@ class MockSamitiRepository implements SamitiRepository {
         ));
       }
     }
+
+    final invId = _id('inv');
+    final invStart = _dhakaInstant(_addMonths(current, -5), 1, 10);
+    final invMaturity = _dhakaInstant(_addMonths(current, 55), 1, 10);
+    final invApprovals = {
+      UserRole.president: TxApproval(role: UserRole.president, byId: president.id, byName: president.name, at: invStart),
+      UserRole.secretary: TxApproval(role: UserRole.secretary, byId: secretary.id, byName: secretary.name, at: invStart),
+    };
+    _investments.add(Investment(
+      id: invId,
+      name: '5-Year Fixed Deposit (FDR)',
+      type: InvestmentType.fixedDeposit,
+      provider: 'Islami Bank Bangladesh PLC',
+      accountNumber: 'FDR-2026-9912',
+      principalAmount: 50000000,
+      startDate: invStart,
+      maturityDate: invMaturity,
+      expectedRateBps: 900,
+      expectedMaturityAmount: 72500000,
+      reference: 'CERT-IBBL-9912',
+      note: 'Invested from society accumulated savings for higher yield.',
+      status: InvestmentStatus.active,
+      createdById: accountant.id,
+      createdByName: accountant.name,
+      createdAt: invStart,
+      requiredApprovals: _txApprovers,
+      approvals: invApprovals,
+    ));
+
+    final adjDate = _dhakaInstant(_addMonths(current, -2), 15, 11);
+    _investmentAdjustments.add(InvestmentAdjustment(
+      id: _id('adj'),
+      investmentId: invId,
+      type: InvestmentAdjustmentType.profitBenefit,
+      amount: 1125000,
+      month: _addMonths(current, -2),
+      date: adjDate,
+      reference: 'IBBL-PR-001',
+      note: 'Quarterly profit payout credited to society account',
+      status: InvestmentAdjustmentStatus.approved,
+      createdById: accountant.id,
+      createdByName: accountant.name,
+      createdAt: adjDate,
+      requiredApprovals: _txApprovers,
+      approvals: {
+        UserRole.president: TxApproval(role: UserRole.president, byId: president.id, byName: president.name, at: adjDate),
+        UserRole.secretary: TxApproval(role: UserRole.secretary, byId: secretary.id, byName: secretary.name, at: adjDate),
+      },
+    ));
   }
 
   @override
@@ -1362,12 +1420,14 @@ class MockSamitiRepository implements SamitiRepository {
     if (tx.status != SocietyTxStatus.pending) {
       throw const AppException(ErrorCodes.validationError, 'This transaction is no longer awaiting approval');
     }
+    if (tx.createdById == actor.id) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+    }
     final role = tx.missingApprovals.where(actor.roles.contains).firstOrNull;
     if (role == null) {
       throw const AppException(ErrorCodes.permissionDenied, 'You have already approved, or are not an approver');
     }
     final approvals = {...tx.approvals, role: TxApproval(role: role, byId: actor.id, byName: actor.name, at: _now())};
-    final done = tx.requiredApprovals.every(approvals.containsKey);
     _societyTxs[i] = SocietyTransaction(
       id: tx.id,
       type: tx.type,
@@ -1377,19 +1437,16 @@ class MockSamitiRepository implements SamitiRepository {
       reference: tx.reference,
       note: tx.note,
       proofUrl: tx.proofUrl,
-      status: done ? SocietyTxStatus.approved : SocietyTxStatus.pending,
+      status: SocietyTxStatus.approved,
       createdById: tx.createdById,
       createdByName: tx.createdByName,
       createdAt: tx.createdAt,
       requiredApprovals: tx.requiredApprovals,
       approvals: approvals,
     );
-    _log(actor, done ? 'SOCIETY_TX_APPROVED' : 'SOCIETY_TX_SIGNED', 'societyTransactions', id,
-        '${tx.type.wire} ${tx.month}: ${tx.amount}');
-    if (done) {
-      _notify(tx.createdById, 'SOCIETY_TX_APPROVED', 'লেনদেন অনুমোদিত',
-          '${tx.month} মাসের লেনদেন (৳${tx.amount ~/ 100}) সবার অনুমোদন পেয়েছে।');
-    }
+    _log(actor, 'SOCIETY_TX_APPROVED', 'societyTransactions', id, '${tx.type.wire} ${tx.month}: ${tx.amount}');
+    _notify(tx.createdById, 'SOCIETY_TX_APPROVED', 'লেনদেন অনুমোদিত',
+        '${tx.month} মাসের লেনদেন (৳${tx.amount ~/ 100}) অনুমোদন করেছেন ${actor.name}।');
   }
 
   @override
@@ -1493,6 +1550,7 @@ class MockSamitiRepository implements SamitiRepository {
       asOf: _now(),
       totalSavings: v.totalSavings ? funds.savingsBalance : null,
       totalDps: v.totalDps ? dps : null,
+      totalInvestments: funds.totalInvestmentsPrincipal,
       totalMemberDeposits: v.totalMemberDeposits ? deposits : null,
       totalMembers: v.totalMembers ? _members.where((m) => m.status == MemberStatus.active).length : null,
     );
@@ -1511,6 +1569,12 @@ class MockSamitiRepository implements SamitiRepository {
     final i = list.indexWhere((n) => n.id == id);
     if (i >= 0) list[i] = list[i].markRead();
   }
+
+  @override
+  Future<void> savePushToken(String token, String platform) async {}
+
+  @override
+  Future<void> removePushToken(String token) async {}
 
   // --- staff: dashboard ----------------------------------------------------------------
 
@@ -1912,11 +1976,427 @@ class MockSamitiRepository implements SamitiRepository {
   }
 
   @override
+  Future<int> sendNotice(NoticeRequest request) async {
+    await _begin();
+    final actor = _require(Permission.sendNotices);
+    final title = _required(request.title, 'title');
+    final body = _required(request.body, 'body');
+    final wanted = request.memberIds?.toSet();
+    final targets = [
+      for (final m in _members)
+        if (wanted == null ? m.status == MemberStatus.active : wanted.contains(m.id)) m,
+    ];
+    if (targets.isEmpty) throw const AppException(ErrorCodes.validationError, 'No member selected');
+    for (final m in targets) {
+      _notify(m.id, 'NOTICE', title, body);
+    }
+    _notices.insert(
+        0,
+        SentNotice(
+          id: _id('ntc'),
+          title: title,
+          body: body,
+          toAll: wanted == null,
+          recipientCount: targets.length,
+          recipientNames: wanted == null ? const [] : [for (final m in targets) m.name],
+          sentByName: actor.name,
+          sentAt: _now(),
+        ));
+    _log(actor, 'NOTICE_SENT', 'notices', _notices.first.id, '$title → ${targets.length}');
+    return targets.length;
+  }
+
+  @override
+  Future<List<SentNotice>> sentNotices() async {
+    await _begin();
+    _require(Permission.sendNotices);
+    return List.unmodifiable(_notices);
+  }
+
+  @override
+  Future<void> updateReminderSettings(ReminderSettings settings) async {
+    await _begin();
+    final actor = _require(Permission.sendNotices);
+    _reminders = settings;
+    _log(actor, 'REMINDERS_UPDATED', 'systemSettings', 'reminders', settings.toJson().toString());
+  }
+
+  @override
   Future<Paged<AuditLogEntry>> auditLog({String? cursor}) async {
     await _begin();
     _require(Permission.viewAudit);
     final rows = [..._audit]..sort((a, b) => b.at.compareTo(a.at));
     return _page(rows, cursor, 30);
+  }
+
+  // --- investments -----------------------------------------------------------------------
+
+  @override
+  Future<List<Investment>> investments() async {
+    await _begin();
+    _require(Permission.viewAdmin);
+    return List.unmodifiable([..._investments]..sort((a, b) => b.createdAt.compareTo(a.createdAt)));
+  }
+
+  @override
+  Future<void> recordInvestment(InvestmentRequest r) async {
+    await _begin();
+    final actor = _require(Permission.recordInvestments);
+    if (r.name.trim().isEmpty) throw const AppException(ErrorCodes.validationError, 'Give the investment a name');
+    if (r.principalAmount <= 0) {
+      throw const AppException(ErrorCodes.validationError, 'Principal must be greater than zero');
+    }
+    if (!r.maturityDate.isAfter(r.startDate)) {
+      throw const AppException(ErrorCodes.validationError, 'Maturity date must be after start date');
+    }
+    if (r.expectedRateBps != null && (r.expectedRateBps! < 0 || r.expectedRateBps! > 10000)) {
+      throw const AppException(ErrorCodes.validationError, 'Profit rate must be between 0% and 100%');
+    }
+    final id = _id('inv');
+    final inv = Investment(
+      id: id,
+      name: r.name.trim(),
+      type: r.type,
+      provider: r.provider.trim(),
+      accountNumber: r.accountNumber.trim(),
+      principalAmount: r.principalAmount,
+      startDate: r.startDate,
+      maturityDate: r.maturityDate,
+      expectedRateBps: r.expectedRateBps,
+      expectedMaturityAmount: r.expectedMaturityAmount,
+      reference: r.reference?.trim().isEmpty ?? true ? null : r.reference!.trim(),
+      note: r.note?.trim().isEmpty ?? true ? null : r.note!.trim(),
+      proofUrl: r.proofFilePath != null ? 'mock://investments/$id.jpg' : null,
+      status: InvestmentStatus.pending,
+      createdById: actor.id,
+      createdByName: actor.name,
+      createdAt: _now(),
+      requiredApprovals: investmentApprovers.toList(),
+      approvals: const {},
+    );
+    _investments.insert(0, inv);
+    _log(actor, 'INVESTMENT_RECORDED', 'investments', id, '${r.name}: ৳${r.principalAmount ~/ 100}');
+    for (final m in _members.where((x) => x.roles.any(investmentApprovers.contains) && x.id != actor.id)) {
+      _notify(m.id, 'INVESTMENT_PENDING', 'অনুমোদন প্রয়োজন',
+          '${actor.name} একটি বিনিয়োগ (৳${r.principalAmount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+    }
+  }
+
+  @override
+  Future<void> approveInvestment(String id) async {
+    await _begin();
+    final actor = _require(Permission.approveInvestments);
+    final i = _investments.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+    final inv = _investments[i];
+    if (inv.status != InvestmentStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This investment is not awaiting approval');
+    }
+    if (inv.createdById == actor.id) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own request');
+    }
+    final role = inv.missingApprovals.where(actor.roles.contains).firstOrNull;
+    if (role == null) {
+      throw const AppException(ErrorCodes.permissionDenied, 'You have already approved, or are not an approver');
+    }
+    final approvals = {...inv.approvals, role: TxApproval(role: role, byId: actor.id, byName: actor.name, at: _now())};
+    // One approval (president or secretary) activates it.
+    _investments[i] = Investment(
+      id: inv.id,
+      name: inv.name,
+      type: inv.type,
+      provider: inv.provider,
+      accountNumber: inv.accountNumber,
+      principalAmount: inv.principalAmount,
+      startDate: inv.startDate,
+      maturityDate: inv.maturityDate,
+      expectedRateBps: inv.expectedRateBps,
+      expectedMaturityAmount: inv.expectedMaturityAmount,
+      reference: inv.reference,
+      note: inv.note,
+      proofUrl: inv.proofUrl,
+      status: InvestmentStatus.active,
+      createdById: inv.createdById,
+      createdByName: inv.createdByName,
+      createdAt: inv.createdAt,
+      requiredApprovals: inv.requiredApprovals,
+      approvals: approvals,
+    );
+    _log(actor, 'INVESTMENT_APPROVED', 'investments', id, inv.name);
+    _notify(inv.createdById, 'INVESTMENT_APPROVED', 'বিনিয়োগ অনুমোদিত',
+        '${inv.name} (৳${inv.principalAmount ~/ 100}) অনুমোদন করেছেন ${actor.name}।');
+  }
+
+  @override
+  Future<void> rejectInvestment(String id, String reason) async {
+    await _begin();
+    final actor = _require(Permission.approveInvestments);
+    final i = _investments.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+    final inv = _investments[i];
+    if (inv.status != InvestmentStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This investment is not awaiting approval');
+    }
+    if (!inv.requiredApprovals.any(actor.roles.contains)) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Only an approver can reject');
+    }
+    _investments[i] = Investment(
+      id: inv.id,
+      name: inv.name,
+      type: inv.type,
+      provider: inv.provider,
+      accountNumber: inv.accountNumber,
+      principalAmount: inv.principalAmount,
+      startDate: inv.startDate,
+      maturityDate: inv.maturityDate,
+      expectedRateBps: inv.expectedRateBps,
+      expectedMaturityAmount: inv.expectedMaturityAmount,
+      reference: inv.reference,
+      note: inv.note,
+      proofUrl: inv.proofUrl,
+      status: InvestmentStatus.rejected,
+      createdById: inv.createdById,
+      createdByName: inv.createdByName,
+      createdAt: inv.createdAt,
+      requiredApprovals: inv.requiredApprovals,
+      approvals: inv.approvals,
+      rejectReason: reason.trim(),
+      rejectedByName: actor.name,
+    );
+    _log(actor, 'INVESTMENT_REJECTED', 'investments', id, '${inv.name}: $reason');
+    _notify(inv.createdById, 'INVESTMENT_REJECTED', 'বিনিয়োগ প্রত্যাখ্যাত',
+        '${inv.name} (৳${inv.principalAmount ~/ 100}) প্রত্যাখ্যাত: $reason');
+  }
+
+  @override
+  Future<List<InvestmentAdjustment>> investmentAdjustments(String investmentId) async {
+    await _begin();
+    _require(Permission.viewAdmin);
+    return List.unmodifiable(_investmentAdjustments.where((a) => a.investmentId == investmentId).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt)));
+  }
+
+  @override
+  Future<void> recordInvestmentAdjustment(InvestmentAdjustmentRequest r) async {
+    await _begin();
+    final actor = _require(Permission.recordInvestmentEntries);
+    final inv = _investments.where((i) => i.id == r.investmentId).firstOrNull;
+    if (inv == null) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+    if (inv.status != InvestmentStatus.active) {
+      throw const AppException(ErrorCodes.validationError, 'Entries can only be added to an active investment');
+    }
+    if (r.amount <= 0) throw const AppException(ErrorCodes.validationError, 'Amount must be greater than zero');
+    if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(r.month)) {
+      throw const AppException(ErrorCodes.validationError, 'Choose a valid month');
+    }
+    final id = _id('adj');
+    _investmentAdjustments.insert(
+        0,
+        InvestmentAdjustment(
+          id: id,
+          investmentId: r.investmentId,
+          type: r.type,
+          amount: r.amount,
+          month: r.month,
+          date: r.date,
+          reference: r.reference?.trim().isEmpty ?? true ? null : r.reference!.trim(),
+          note: r.note?.trim().isEmpty ?? true ? null : r.note!.trim(),
+          proofUrl: r.proofFilePath != null ? 'mock://adjustments/$id.jpg' : null,
+          status: InvestmentAdjustmentStatus.pending,
+          createdById: actor.id,
+          createdByName: actor.name,
+          createdAt: _now(),
+          requiredApprovals: investmentApprovers.toList(),
+          approvals: const {},
+        ));
+    _log(actor, 'INVESTMENT_ADJUSTMENT_RECORDED', 'investmentAdjustments', id,
+        '${inv.name}: ${r.type.wire} ${r.month} ৳${r.amount ~/ 100}');
+    for (final m in _members.where((x) => x.roles.any(investmentApprovers.contains) && x.id != actor.id)) {
+      _notify(m.id, 'INVESTMENT_ADJUSTMENT_PENDING', 'অনুমোদন প্রয়োজন',
+          '${actor.name} ${inv.name}-এ একটি এন্ট্রি (৳${r.amount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+    }
+  }
+
+  @override
+  Future<void> approveInvestmentAdjustment(String id) async {
+    await _begin();
+    final actor = _require(Permission.approveInvestments);
+    final i = _investmentAdjustments.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Adjustment not found');
+    final adj = _investmentAdjustments[i];
+    if (adj.status != InvestmentAdjustmentStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This entry is no longer awaiting approval');
+    }
+    if (adj.createdById == actor.id) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+    }
+    final role = adj.missingApprovals.where(actor.roles.contains).firstOrNull;
+    if (role == null) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Only the president or the secretary can approve');
+    }
+    final ii = _investments.indexWhere((x) => x.id == adj.investmentId);
+    final inv = _investments[ii];
+    if (inv.status != InvestmentStatus.active) {
+      throw const AppException(ErrorCodes.validationError, 'This investment is already closed');
+    }
+    _investmentAdjustments[i] = InvestmentAdjustment(
+      id: adj.id,
+      investmentId: adj.investmentId,
+      type: adj.type,
+      amount: adj.amount,
+      month: adj.month,
+      date: adj.date,
+      reference: adj.reference,
+      note: adj.note,
+      proofUrl: adj.proofUrl,
+      status: InvestmentAdjustmentStatus.approved,
+      createdById: adj.createdById,
+      createdByName: adj.createdByName,
+      createdAt: adj.createdAt,
+      requiredApprovals: adj.requiredApprovals,
+      approvals: {role: TxApproval(role: role, byId: actor.id, byName: actor.name, at: _now())},
+    );
+    final closes = adj.type == InvestmentAdjustmentType.maturitySettlement;
+    if (closes) {
+      _investments[ii] = Investment(
+        id: inv.id,
+        name: inv.name,
+        type: inv.type,
+        provider: inv.provider,
+        accountNumber: inv.accountNumber,
+        principalAmount: inv.principalAmount,
+        startDate: inv.startDate,
+        maturityDate: inv.maturityDate,
+        expectedRateBps: inv.expectedRateBps,
+        expectedMaturityAmount: inv.expectedMaturityAmount,
+        reference: inv.reference,
+        note: inv.note,
+        proofUrl: inv.proofUrl,
+        status: InvestmentStatus.matured,
+        createdById: inv.createdById,
+        createdByName: inv.createdByName,
+        createdAt: inv.createdAt,
+        requiredApprovals: inv.requiredApprovals,
+        approvals: inv.approvals,
+      );
+    }
+    _log(actor, closes ? 'INVESTMENT_CLOSED' : 'INVESTMENT_ADJUSTMENT_APPROVED', 'investmentAdjustments', id,
+        '${inv.name}: ${adj.type.wire} ${adj.month} ৳${adj.amount ~/ 100}');
+    _notify(adj.createdById, 'INVESTMENT_ADJUSTMENT_APPROVED',
+        closes ? 'চূড়ান্ত নিষ্পত্তি অনুমোদিত, বিনিয়োগ বন্ধ' : 'বিনিয়োগের এন্ট্রি অনুমোদিত',
+        '${inv.name}: ৳${adj.amount ~/ 100} অনুমোদন করেছেন ${actor.name}।');
+  }
+
+  @override
+  Future<void> rejectInvestmentAdjustment(String id, String reason) async {
+    await _begin();
+    final actor = _require(Permission.approveInvestments);
+    final i = _investmentAdjustments.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Adjustment not found');
+    final adj = _investmentAdjustments[i];
+    if (adj.status != InvestmentAdjustmentStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This adjustment is no longer awaiting approval');
+    }
+    if (!adj.requiredApprovals.any(actor.roles.contains)) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Only an approver can reject');
+    }
+    _investmentAdjustments[i] = InvestmentAdjustment(
+      id: adj.id,
+      investmentId: adj.investmentId,
+      type: adj.type,
+      amount: adj.amount,
+      month: adj.month,
+      date: adj.date,
+      reference: adj.reference,
+      note: adj.note,
+      proofUrl: adj.proofUrl,
+      status: InvestmentAdjustmentStatus.rejected,
+      createdById: adj.createdById,
+      createdByName: adj.createdByName,
+      createdAt: adj.createdAt,
+      requiredApprovals: adj.requiredApprovals,
+      approvals: adj.approvals,
+      rejectReason: reason.trim(),
+      rejectedByName: actor.name,
+    );
+    _log(actor, 'INVESTMENT_ADJUSTMENT_REJECTED', 'investmentAdjustments', id, '${adj.type.wire}: $reason');
+    _notify(adj.createdById, 'INVESTMENT_ADJUSTMENT_REJECTED', 'বিনিয়োগ সমন্বয় প্রত্যাখ্যাত',
+        '${adj.month}-এর সমন্বয় (৳${adj.amount ~/ 100}) প্রত্যাখ্যাত: $reason');
+  }
+
+  // --- society expenses ---------------------------------------------------------------
+
+  @override
+  Future<void> recordExpense(SocietyExpenseRequest r) async {
+    await _begin();
+    final actor = _require(Permission.recordExpenses);
+    if (r.amount <= 0) throw const AppException(ErrorCodes.validationError, 'Amount must be greater than zero');
+    if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(r.month)) {
+      throw const AppException(ErrorCodes.validationError, 'Choose a valid month');
+    }
+    final id = _id('exp');
+    String? clean(String? v) => v == null || v.trim().isEmpty ? null : v.trim();
+    _expenses.add(SocietyExpense(
+      id: id,
+      head: r.head,
+      amount: r.amount,
+      month: r.month,
+      date: r.date,
+      description: clean(r.description),
+      reference: clean(r.reference),
+      proofUrl: r.proofFilePath != null ? 'mock://expenses/$id.jpg' : null,
+      status: SocietyTxStatus.pending,
+      createdById: actor.id,
+      createdByName: actor.name,
+      createdAt: _now(),
+      requiredApprovals: investmentApprovers.toList(),
+      approvals: const {},
+    ));
+    _log(actor, 'EXPENSE_RECORDED', 'expenses', id, '${r.head.wire} ${r.month}: ৳${r.amount ~/ 100}');
+    for (final m in _members.where((x) => x.roles.any(investmentApprovers.contains) && x.id != actor.id)) {
+      _notify(m.id, 'EXPENSE_PENDING', 'খরচ অনুমোদন প্রয়োজন',
+          '${actor.name} একটি খরচ (৳${r.amount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+    }
+  }
+
+  @override
+  Future<void> approveExpense(String id) async {
+    await _begin();
+    final actor = _require(Permission.approveExpenses);
+    final i = _expenses.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Expense not found');
+    final e = _expenses[i];
+    if (e.status != SocietyTxStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This expense is no longer awaiting approval');
+    }
+    if (e.createdById == actor.id) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+    }
+    final role = e.missingApprovals.where(actor.roles.contains).firstOrNull;
+    if (role == null) {
+      throw const AppException(ErrorCodes.permissionDenied, 'Only the president or the secretary can approve');
+    }
+    _expenses[i] = e.copyWith(
+      status: SocietyTxStatus.approved,
+      approvals: {role: TxApproval(role: role, byId: actor.id, byName: actor.name, at: _now())},
+    );
+    _log(actor, 'EXPENSE_APPROVED', 'expenses', id, '${e.head.wire} ${e.month}: ৳${e.amount ~/ 100}');
+    _notify(e.createdById, 'EXPENSE_APPROVED', 'খরচ অনুমোদিত', '৳${e.amount ~/ 100} অনুমোদন করেছেন ${actor.name}।');
+  }
+
+  @override
+  Future<void> rejectExpense(String id, String reason) async {
+    await _begin();
+    final actor = _require(Permission.approveExpenses);
+    final i = _expenses.indexWhere((x) => x.id == id);
+    if (i < 0) throw const AppException(ErrorCodes.notFound, 'Expense not found');
+    final e = _expenses[i];
+    if (e.status != SocietyTxStatus.pending) {
+      throw const AppException(ErrorCodes.validationError, 'This expense is no longer awaiting approval');
+    }
+    _expenses[i] = e.copyWith(status: SocietyTxStatus.rejected, rejectReason: reason.trim(), rejectedByName: actor.name);
+    _log(actor, 'EXPENSE_REJECTED', 'expenses', id, '${e.head.wire}: $reason');
+    _notify(e.createdById, 'EXPENSE_REJECTED', 'খরচ প্রত্যাখ্যাত', '৳${e.amount ~/ 100}: $reason');
   }
 
   // --- static helpers --------------------------------------------------------------------
