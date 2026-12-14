@@ -204,37 +204,74 @@ class AdminMoreScreen extends ConsumerWidget {
     final apps = ref.watch(adminDashboardProvider).valueOrNull?.pendingApplications ?? 0;
     // Entries this user still has to approve.
     final myRoles = ref.watch(meProvider).valueOrNull?.roles ?? const <UserRole>[];
-    final toSign = ref
-            .watch(societyFundsProvider)
-            .valueOrNull
-            ?.pending
-            .where((t) => t.missingApprovals.any(myRoles.contains))
-            .length ??
-        0;
+    final funds = ref.watch(societyFundsProvider).valueOrNull;
+    final toSign = funds?.pending.where((t) => t.canBeApprovedBy(ref.watch(meProvider).valueOrNull?.id ?? '', myRoles)).length ?? 0;
+    // Investment requests and entries this user can approve.
+    final myId = ref.watch(meProvider).valueOrNull?.id ?? '';
+    final toSignInvestments = funds == null
+        ? 0
+        : funds.pendingInvestments.where((i) => i.canBeApprovedBy(myId, myRoles)).length +
+            funds.pendingAdjustments.where((a) => a.canBeApprovedBy(myId, myRoles)).length;
+    final toSignExpenses = funds?.pendingExpenses.where((e) => e.canBeApprovedBy(myId, myRoles)).length ?? 0;
+    Widget badge(int n) => Badge(isLabelVisible: n > 0, label: Text('$n'), child: const Icon(Icons.chevron_right));
+    Widget heading(String text) => Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 8),
+          child: Text(text,
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary)),
+        );
     return Scaffold(
       appBar: AppBar(title: Text(s.more)),
       body: ListView(padding: const EdgeInsets.all(16), children: [
+        heading(s.entriesAndApprovals),
         Card(
           child: Column(children: [
             ListTile(
               leading: const Icon(Icons.person_add_alt),
               title: Text(s.applications),
-              trailing: Badge(isLabelVisible: apps > 0, label: Text('$apps'), child: const Icon(Icons.chevron_right)),
+              trailing: badge(apps),
               onTap: () => context.go('/admin/more/applications'),
             ),
             ListTile(
               leading: const Icon(Icons.account_balance_outlined),
-              title: Text(s.societyFunds),
-              subtitle: Text(s.societyFundsSubtitle),
-              trailing: Badge(isLabelVisible: toSign > 0, label: Text('$toSign'), child: const Icon(Icons.chevron_right)),
+              title: Text(s.bankAndDps),
+              subtitle: Text(s.bankAndDpsSubtitle),
+              trailing: badge(toSign),
               onTap: () => context.go('/admin/more/funds'),
             ),
             ListTile(
-              leading: const Icon(Icons.tune),
-              title: Text(s.settings),
-              subtitle: Text('${s.paymentMethods} · ${s.contributionRules}'),
+              leading: const Icon(Icons.business_center_outlined),
+              title: Text(s.investments),
+              subtitle: Text(s.investmentsSubtitle),
+              trailing: badge(toSignInvestments),
+              onTap: () => context.go('/admin/more/investments'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.receipt_long_outlined),
+              title: Text(s.expenses),
+              subtitle: Text(s.expensesSubtitle),
+              trailing: badge(toSignExpenses),
+              onTap: () => context.go('/admin/more/expenses'),
+            ),
+            if (useCan(ref, Permission.sendNotices))
+              ListTile(
+                leading: const Icon(Icons.campaign_outlined),
+                title: Text(s.notices),
+                subtitle: Text(s.noticesSubtitle),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.go('/admin/more/notices'),
+              ),
+          ]),
+        ),
+        const SizedBox(height: 8),
+        heading(s.reportsSection),
+        Card(
+          child: Column(children: [
+            ListTile(
+              leading: const Icon(Icons.assessment_outlined, color: AppColors.brand),
+              title: Text(s.financeReport),
+              subtitle: Text(s.financeReportSubtitle),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.go('/admin/more/settings'),
+              onTap: () => context.go('/admin/more/reports'),
             ),
             if (useCan(ref, Permission.viewAudit))
               ListTile(
@@ -248,6 +285,13 @@ class AdminMoreScreen extends ConsumerWidget {
         const SizedBox(height: 12),
         Card(
           child: Column(children: [
+            ListTile(
+              leading: const Icon(Icons.tune),
+              title: Text(s.settings),
+              subtitle: Text('${s.paymentMethods} · ${s.contributionRules}'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.go('/admin/more/settings'),
+            ),
             ListTile(
               leading: const Icon(Icons.person_outline),
               title: Text(s.myAccountView),

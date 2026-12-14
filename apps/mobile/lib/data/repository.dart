@@ -62,6 +62,11 @@ abstract class SamitiRepository {
   Future<List<AppNotification>> notifications();
   Future<void> markNotificationRead(String id);
 
+  /// Registers this phone for push notifications of the signed-in member
+  /// (no-op where push is not available).
+  Future<void> savePushToken(String token, String platform);
+  Future<void> removePushToken(String token);
+
   // --- Staff --------------------------------------------------------------
 
   Future<AdminDashboard> adminDashboard();
@@ -110,6 +115,13 @@ abstract class SamitiRepository {
 
   Future<Paged<AuditLogEntry>> auditLog({String? cursor});
 
+  // Notices (secretary, president). Returns how many members received it.
+  Future<int> sendNotice(NoticeRequest request);
+  Future<List<SentNotice>> sentNotices();
+
+  /// Daily contribution reminders on members' phones (secretary, president).
+  Future<void> updateReminderSettings(ReminderSettings settings);
+
   // Password reset by the secretary / president. Returns the new temporary
   // password; the member must change it at the next login.
   Future<String> resetMemberPassword(String memberId);
@@ -130,4 +142,24 @@ abstract class SamitiRepository {
   Future<void> updateSavingsAccount(SavingsAccountConfig config);
   Future<void> updateDpsConfig(DpsConfig config);
   Future<void> updateTransactionApprovers(List<UserRole> roles);
+
+  // --- Investments from total savings (president / accountant record,
+  //     president / secretary / accountant approve per settings) -----------
+
+  Future<List<Investment>> investments();
+  Future<void> recordInvestment(InvestmentRequest request);
+  Future<void> approveInvestment(String id);
+  Future<void> rejectInvestment(String id, String reason);
+
+  Future<List<InvestmentAdjustment>> investmentAdjustments(String investmentId);
+  Future<void> recordInvestmentAdjustment(InvestmentAdjustmentRequest request);
+  Future<void> approveInvestmentAdjustment(String id);
+  Future<void> rejectInvestmentAdjustment(String id, String reason);
+
+  // --- Society expenses (accountant / president / secretary record; the
+  //     president or secretary, not the recorder, approves) ---------------
+
+  Future<void> recordExpense(SocietyExpenseRequest request);
+  Future<void> approveExpense(String id);
+  Future<void> rejectExpense(String id, String reason);
 }

@@ -609,6 +609,32 @@ class MemberVisibility {
       };
 }
 
+/// Phone reminders for the monthly contribution (`settings/system.reminders`).
+/// They are scheduled on each member's phone, so they arrive even offline.
+class ReminderSettings {
+  final bool enabled;
+
+  /// Daily reminders run from this day of the month until the late-fee deadline.
+  final int startDay;
+
+  /// Hour of the day (Asia/Dhaka, 0–23) the reminders appear.
+  final int hour;
+
+  /// After the deadline, a late-fee reminder every this many days (0 = once).
+  final int lateEveryDays;
+
+  const ReminderSettings({this.enabled = true, this.startDay = 1, this.hour = 10, this.lateEveryDays = 3});
+
+  factory ReminderSettings.fromJson(Map<String, dynamic> j) => ReminderSettings(
+        enabled: j['enabled'] as bool? ?? true,
+        startDay: ((j['startDay'] as num?)?.toInt() ?? 1).clamp(1, 28),
+        hour: ((j['hour'] as num?)?.toInt() ?? 10).clamp(0, 23),
+        lateEveryDays: ((j['lateEveryDays'] as num?)?.toInt() ?? 3).clamp(0, 30),
+      );
+
+  Map<String, dynamic> toJson() => {'enabled': enabled, 'startDay': startDay, 'hour': hour, 'lateEveryDays': lateEveryDays};
+}
+
 class OrgInfo {
   final String name;
   final String? nameBn;
@@ -657,6 +683,7 @@ class PublicSettings {
   final int graceDays;
 
   final MemberVisibility visibility;
+  final ReminderSettings reminders;
 
   const PublicSettings({
     required this.org,
@@ -666,6 +693,7 @@ class PublicSettings {
     this.lateFee = 0,
     this.graceDays = 0,
     this.visibility = const MemberVisibility(),
+    this.reminders = const ReminderSettings(),
   });
 
   PaymentMethodConfig? method(PaymentMethod m) {
@@ -685,6 +713,9 @@ class PublicSettings {
         visibility: j['visibility'] is Map
             ? MemberVisibility.fromJson((j['visibility'] as Map).cast<String, dynamic>())
             : const MemberVisibility(),
+        reminders: j['reminders'] is Map
+            ? ReminderSettings.fromJson((j['reminders'] as Map).cast<String, dynamic>())
+            : const ReminderSettings(),
       );
 }
 
@@ -999,6 +1030,7 @@ class SocietyOverview {
   final DateTime asOf;
   final int? totalSavings;
   final int? totalDps;
+  final int? totalInvestments;
   final int? totalMemberDeposits;
   final int? totalMembers;
   final int? activeAccounts;
@@ -1007,6 +1039,7 @@ class SocietyOverview {
     required this.asOf,
     this.totalSavings,
     this.totalDps,
+    this.totalInvestments,
     this.totalMemberDeposits,
     this.totalMembers,
     this.activeAccounts,
@@ -1015,6 +1048,7 @@ class SocietyOverview {
   bool get hasAnything =>
       totalSavings != null ||
       totalDps != null ||
+      totalInvestments != null ||
       totalMemberDeposits != null ||
       totalMembers != null ||
       activeAccounts != null;
@@ -1023,6 +1057,7 @@ class SocietyOverview {
         asOf: _date(j['asOf']),
         totalSavings: j['totalSavings'] == null ? null : _money(j['totalSavings']),
         totalDps: j['totalDps'] == null ? null : _money(j['totalDps']),
+        totalInvestments: j['totalInvestments'] == null ? null : _money(j['totalInvestments']),
         totalMemberDeposits: j['totalMemberDeposits'] == null ? null : _money(j['totalMemberDeposits']),
         totalMembers: j['totalMembers'] as int?,
         activeAccounts: j['activeAccounts'] as int?,
@@ -1035,11 +1070,14 @@ class SocietyOverview {
 
 class AppNotification {
   final String id;
-  final String type; // DUE_GENERATED, PAYMENT_VERIFIED, ANNOUNCEMENT, ...
+  final String type; // DUE_GENERATED, PAYMENT_VERIFIED, NOTICE, ...
   final String title;
   final String body;
   final DateTime createdAt;
   final bool read;
+
+  /// Screen to open when tapped (e.g. `/admin/payments/<id>`), if any.
+  final String? route;
 
   const AppNotification({
     required this.id,
@@ -1048,10 +1086,11 @@ class AppNotification {
     required this.body,
     required this.createdAt,
     required this.read,
+    this.route,
   });
 
   AppNotification markRead() =>
-      AppNotification(id: id, type: type, title: title, body: body, createdAt: createdAt, read: true);
+      AppNotification(id: id, type: type, title: title, body: body, createdAt: createdAt, read: true, route: route);
 
   factory AppNotification.fromJson(Map<String, dynamic> j) => AppNotification(
         id: j['id'] as String,
@@ -1060,5 +1099,55 @@ class AppNotification {
         body: j['body'] as String,
         createdAt: _date(j['createdAt']),
         read: j['read'] as bool? ?? false,
+        route: j['route'] as String?,
+      );
+}
+
+/// A notice the committee sends from the admin panel.
+class NoticeRequest {
+  final String title;
+  final String body;
+
+  /// Recipients; null sends to every active member.
+  final List<String>? memberIds;
+
+  const NoticeRequest({required this.title, required this.body, this.memberIds});
+}
+
+/// A notice already sent (`notices/{id}`), for the admin history.
+class SentNotice {
+  final String id;
+  final String title;
+  final String body;
+
+  /// True when it went to every active member.
+  final bool toAll;
+  final int recipientCount;
+
+  /// Names of the recipients when sent to selected members.
+  final List<String> recipientNames;
+  final String sentByName;
+  final DateTime sentAt;
+
+  const SentNotice({
+    required this.id,
+    required this.title,
+    required this.body,
+    required this.toAll,
+    required this.recipientCount,
+    this.recipientNames = const [],
+    required this.sentByName,
+    required this.sentAt,
+  });
+
+  factory SentNotice.fromJson(Map<String, dynamic> j) => SentNotice(
+        id: j['id'] as String,
+        title: j['title'] as String? ?? '',
+        body: j['body'] as String? ?? '',
+        toAll: j['audience'] == 'ALL',
+        recipientCount: (j['recipientCount'] as num?)?.toInt() ?? 0,
+        recipientNames: [for (final n in j['recipientNames'] as List? ?? const []) n.toString()],
+        sentByName: j['sentByName'] as String? ?? '',
+        sentAt: _date(j['sentAt']),
       );
 }

@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cross_file/cross_file.dart';
+import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart' as fb;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart' as fbs;
@@ -132,16 +133,42 @@ class FirebaseSamitiRepository implements SamitiRepository {
     });
   }
 
-  Future<void> _notify(String memberId, String type, String title, String body) async {
+  /// Writes an inbox notification and pushes it to the member's phones.
+  Future<void> _notify(String memberId, String type, String title, String body, {String? route}) async {
     if (memberId.isEmpty) return;
-    await _db.collection('notifications').add({
-      'memberId': memberId,
-      'type': type,
-      'title': title,
-      'body': body,
-      'read': false,
-      'createdAt': DateTime.now().toUtc().toIso8601String(),
-    });
+    final ref = await _db.collection('notifications').add(_notificationDoc(memberId, type, title, body, route));
+    _push({'notificationIds': [ref.id]});
+  }
+
+  Map<String, dynamic> _notificationDoc(String memberId, String type, String title, String body, String? route) => {
+        'memberId': memberId,
+        'type': type,
+        'title': title,
+        'body': body,
+        if (route != null) 'route': route,
+        'read': false,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+        // The push sender only sends documents the caller wrote.
+        'createdByUid': _auth.currentUser?.uid,
+      };
+
+  /// Asks the push sender (`settings/system.pushEndpoint`, see apps/push) to
+  /// send. Fire and forget: the inbox already has the notification, so a
+  /// missing sender or a network error never fails the action itself.
+  void _push(Map<String, dynamic> body) {
+    unawaited(() async {
+      try {
+        final endpoint = (await _settings()).pushEndpoint;
+        if (endpoint == null) return;
+        final token = await _auth.currentUser?.getIdToken();
+        await Dio(BaseOptions(connectTimeout: const Duration(seconds: 10), receiveTimeout: const Duration(seconds: 20)))
+            .post<dynamic>(endpoint,
+                data: body,
+                options: Options(headers: {if (token != null) 'Authorization': 'Bearer $token'}));
+      } catch (e) {
+        debugPrint('Push not sent: $e');
+      }
+    }());
   }
 
   Future<String?> _uploadOrBase64(String? filePath, String storagePath) async {
@@ -421,6 +448,7 @@ class FirebaseSamitiRepository implements SamitiRepository {
           'submittedAt': now.toUtc().toIso8601String(),
         };
         await docRef.set(data);
+        _push({'event': 'APPLICATION_SUBMITTED', 'id': docRef.id});
         return MembershipApplication.fromJson(data);
       });
 
@@ -570,6 +598,8 @@ class FirebaseSamitiRepository implements SamitiRepository {
         }
         await batch.commit();
         await _audit(actor, 'APPLICATION_APPROVED', 'members', memberId, '${memberDoc['name']} → $memberNo');
+        await _notify(memberId, 'WELCOME', 'স্বাগতম!',
+            'আপনার সদস্যপদ অনুমোদিত হয়েছে। সদস্য নম্বর $memberNo, হিসাব $accountsCountটি।');
         try {
           await _persistCycles(
               await _memberCycleMaps(memberId, Map<String, dynamic>.from(memberDoc), settings), const []);
@@ -1135,6 +1165,7 @@ class FirebaseSamitiRepository implements SamitiRepository {
           tx.set(payRef, data);
         });
         await _notify(m.id, 'PAYMENT_SUBMITTED', 'পেমেন্ট জমা হয়েছে', '${data['reference']} যাচাইয়ের অপেক্ষায় আছে।');
+        _push({'event': 'PAYMENT_SUBMITTED', 'id': payRef.id});
         return PaymentSubmission.fromJson(data);
       });
 
@@ -1295,6 +1326,25 @@ class FirebaseSamitiRepository implements SamitiRepository {
   @override
   Future<void> markNotificationRead(String id) =>
       _run(() => _db.collection('notifications').doc(id).update({'read': true}));
+
+  @override
+  Future<void> savePushToken(String token, String platform) => _run(() async {
+        final m = await _requireMember();
+        final uid = _auth.currentUser?.uid;
+        if (uid == null) return;
+        await _db.collection('pushTokens').doc(token).set({
+          'memberId': m.id,
+          'uid': uid,
+          'platform': platform,
+          'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        });
+      });
+
+  @override
+  Future<void> removePushToken(String token) => _run(() async {
+        if (_auth.currentUser == null) return;
+        await _db.collection('pushTokens').doc(token).delete();
+      });
 
   // ---------------------------------------------------------------------------
   // Admin
@@ -1682,6 +1732,7 @@ class FirebaseSamitiRepository implements SamitiRepository {
           'waiverRequestReason': why,
           'waiverRequestedAt': DateTime.now().toUtc().toIso8601String(),
         });
+        _push({'event': 'WAIVER_REQUESTED', 'id': cycleId});
       });
 
   @override
@@ -1957,6 +2008,69 @@ class FirebaseSamitiRepository implements SamitiRepository {
       });
 
   // ---------------------------------------------------------------------------
+  // Notices (secretary / president)
+  // ---------------------------------------------------------------------------
+
+  @override
+  Future<int> sendNotice(NoticeRequest request) => _run(() async {
+        final actor = await _require(Permission.sendNotices);
+        final title = request.title.trim();
+        final body = request.body.trim();
+        if (title.isEmpty || body.isEmpty) {
+          throw const AppException(ErrorCodes.validationError, 'Title and message are required');
+        }
+        final members = await _uniqueMembers();
+        final wanted = request.memberIds?.toSet();
+        final targets = [
+          for (final m in members)
+            if (wanted == null ? m['status'] == MemberStatus.active.wire : wanted.contains(m['id'])) m,
+        ];
+        if (targets.isEmpty) throw const AppException(ErrorCodes.validationError, 'No member selected');
+
+        final noticeRef = _db.collection('notices').doc();
+        final ids = <String>[];
+        // A batch holds 500 writes; the society has about 50 members.
+        final batch = _db.batch();
+        for (final m in targets) {
+          final ref = _db.collection('notifications').doc();
+          ids.add(ref.id);
+          batch.set(ref, {..._notificationDoc(m['id'] as String, 'NOTICE', title, body, null), 'noticeId': noticeRef.id});
+        }
+        batch.set(noticeRef, {
+          'title': title,
+          'body': body,
+          'audience': wanted == null ? 'ALL' : 'MEMBERS',
+          'memberIds': [for (final m in targets) m['id']],
+          'recipientCount': targets.length,
+          'recipientNames': wanted == null ? const <String>[] : [for (final m in targets.take(20)) m['name'] ?? ''],
+          'sentById': actor.id,
+          'sentByName': actor.name,
+          'sentAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        await batch.commit();
+        await _audit(actor, 'NOTICE_SENT', 'notices', noticeRef.id, '$title → ${targets.length}');
+        for (var i = 0; i < ids.length; i += 100) {
+          _push({'notificationIds': ids.sublist(i, min(i + 100, ids.length))});
+        }
+        return targets.length;
+      });
+
+  @override
+  Future<List<SentNotice>> sentNotices() => _run(() async {
+        await _require(Permission.sendNotices);
+        final snap = await _db.collection('notices').orderBy('sentAt', descending: true).limit(50).get();
+        return [for (final d in snap.docs) SentNotice.fromJson({...d.data(), 'id': d.id})];
+      });
+
+  @override
+  Future<void> updateReminderSettings(ReminderSettings settings) => _run(() async {
+        final actor = await _require(Permission.sendNotices);
+        await _settingsRef.set({'reminders': settings.toJson()}, SetOptions(merge: true));
+        _invalidateSettings();
+        await _audit(actor, 'REMINDERS_UPDATED', 'settings', 'reminders', settings.toJson().toString());
+      });
+
+  // ---------------------------------------------------------------------------
   // Password reset (secretary / president)
   // ---------------------------------------------------------------------------
 
@@ -2037,11 +2151,42 @@ class FirebaseSamitiRepository implements SamitiRepository {
           final byMonth = b.month.compareTo(a.month);
           return byMonth != 0 ? byMonth : b.createdAt.compareTo(a.createdAt);
         });
+        final invSnap = await _investments.get();
+        final invs = <Investment>[];
+        for (final d in invSnap.docs) {
+          try {
+            invs.add(Investment.fromJson({...d.data(), 'id': d.id}));
+          } catch (e) {
+            debugPrint('Skipping malformed investment ${d.id}: $e');
+          }
+        }
+        final adjSnap = await _investmentAdjustments.get();
+        final adjs = <InvestmentAdjustment>[];
+        for (final d in adjSnap.docs) {
+          try {
+            adjs.add(InvestmentAdjustment.fromJson({...d.data(), 'id': d.id}));
+          } catch (e) {
+            debugPrint('Skipping malformed adjustment ${d.id}: $e');
+          }
+        }
+        final expSnap = await _expenses.get();
+        final expenses = <SocietyExpense>[];
+        for (final d in expSnap.docs) {
+          try {
+            expenses.add(SocietyExpense.fromJson({...d.data(), 'id': d.id}));
+          } catch (e) {
+            debugPrint('Skipping malformed expense ${d.id}: $e');
+          }
+        }
+        expenses.sort((a, b) => b.date.compareTo(a.date));
         return SocietyFunds(
+          expenses: expenses,
           savings: savings.exists ? SavingsAccountConfig.fromJson(savings.data()!) : null,
           dps: dps.exists && dps.data()!.containsKey('startMonth') ? DpsConfig.fromJson(dps.data()!) : null,
           requiredApprovals: (_approverWires(settings) ?? const ['PRESIDENT', 'SECRETARY']).map(UserRole.from).toList(),
           transactions: txs,
+          investments: invs,
+          investmentAdjustments: adjs,
         );
       });
 
@@ -2163,13 +2308,15 @@ class FirebaseSamitiRepository implements SamitiRepository {
           if (tx.status != SocietyTxStatus.pending) {
             throw const AppException(ErrorCodes.validationError, 'This transaction is no longer awaiting approval');
           }
-          // One signature per action: someone holding two approver roles
-          // still signs only one of them at a time.
+          // One approval from any listed role, never the person who recorded it.
+          if (tx.createdById == actor.id) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+          }
           final role = tx.missingApprovals.where(actor.roles.contains).firstOrNull;
           if (role == null) {
             throw const AppException(ErrorCodes.permissionDenied, 'You have already approved, or are not an approver');
           }
-          completed = tx.missingApprovals.length == 1;
+          completed = true;
           t.update(ref, {
             'approvals.${role.wire}': {'byId': actor.id, 'byName': actor.name, 'at': now},
             'status': completed ? SocietyTxStatus.approved.wire : SocietyTxStatus.pending.wire,
@@ -2204,7 +2351,7 @@ class FirebaseSamitiRepository implements SamitiRepository {
             '${tx.type.wire} ${tx.month}: ${tx.amount}${completed ? ' — fully approved' : ''}');
         if (completed) {
           await _notify(tx.createdById, 'SOCIETY_TX_APPROVED', 'লেনদেন অনুমোদিত',
-              '${tx.month} মাসের লেনদেন (৳${tx.amount ~/ 100}) সবার অনুমোদন পেয়েছে।');
+              '${tx.month} মাসের লেনদেন (৳${tx.amount ~/ 100}) অনুমোদন করেছেন ${actor.name}।');
         }
       });
 
@@ -2280,7 +2427,397 @@ class FirebaseSamitiRepository implements SamitiRepository {
         await _audit(actor, 'APPROVERS_UPDATED', 'settings', 'approvals', wires.join(' + '));
       });
 
-  /// Member-facing DPS card from `dpsAccounts/main`.
+  // ---------------------------------------------------------------------------
+  // Investments from total savings
+  // ---------------------------------------------------------------------------
+
+  CollectionReference<Map<String, dynamic>> get _investments => _db.collection('investments');
+  CollectionReference<Map<String, dynamic>> get _investmentAdjustments => _db.collection('investmentAdjustments');
+
+  @override
+  Future<List<Investment>> investments() => _run(() async {
+        await _require(Permission.viewAdmin);
+        final snap = await _investments.orderBy('createdAt', descending: true).limit(200).get();
+        final out = <Investment>[];
+        for (final d in snap.docs) {
+          try {
+            out.add(Investment.fromJson({...d.data(), 'id': d.id}));
+          } catch (e) {
+            debugPrint('Skipping malformed investment ${d.id}: $e');
+          }
+        }
+        return out;
+      });
+
+  @override
+  Future<void> recordInvestment(InvestmentRequest request) => _run(() async {
+        final actor = await _require(Permission.recordInvestments);
+        if (request.name.trim().isEmpty) {
+          throw const AppException(ErrorCodes.validationError, 'Give the investment a name');
+        }
+        if (request.principalAmount <= 0) {
+          throw const AppException(ErrorCodes.validationError, 'Principal must be greater than zero');
+        }
+        if (!request.maturityDate.isAfter(request.startDate)) {
+          throw const AppException(ErrorCodes.validationError, 'Maturity date must be after the start date');
+        }
+        if (request.expectedRateBps != null &&
+            (request.expectedRateBps! < 0 || request.expectedRateBps! > 10000)) {
+          throw const AppException(ErrorCodes.validationError, 'Profit rate must be between 0% and 100%');
+        }
+        // The president or the secretary: one approval is enough.
+        final approvers = [for (final r in investmentApprovers) r.wire];
+
+        final ref = _investments.doc();
+        final proofUrl = await _uploadOrBase64(request.proofFilePath, 'investments/${ref.id}.jpg');
+        final now = DateTime.now().toUtc().toIso8601String();
+        await ref.set({
+          'id': ref.id,
+          'name': request.name.trim(),
+          'type': request.type.wire,
+          'provider': request.provider.trim(),
+          'accountNumber': request.accountNumber.trim(),
+          'principalAmount': request.principalAmount,
+          'startDate': request.startDate.toUtc().toIso8601String(),
+          'maturityDate': request.maturityDate.toUtc().toIso8601String(),
+          if (request.expectedRateBps != null) 'expectedRateBps': request.expectedRateBps,
+          if (request.expectedMaturityAmount != null)
+            'expectedMaturityAmount': request.expectedMaturityAmount,
+          'reference': request.reference?.trim().isEmpty ?? true ? null : request.reference!.trim(),
+          'note': request.note?.trim().isEmpty ?? true ? null : request.note!.trim(),
+          'proofUrl': proofUrl,
+          'status': InvestmentStatus.pending.wire,
+          'createdById': actor.id,
+          'createdByName': actor.name,
+          'createdAt': now,
+          'requiredApprovals': approvers,
+          'approvals': <String, dynamic>{},
+        });
+        await _audit(actor, 'INVESTMENT_RECORDED', 'investments', ref.id,
+            '${request.name}: ৳${request.principalAmount ~/ 100} (awaiting ${approvers.join(' or ')})');
+
+        final staff = await _db.collection('users').where('roles', arrayContainsAny: approvers).get();
+        for (final u in staff.docs) {
+          final mid = u.data()['memberId'] as String?;
+          if (mid == null || mid == actor.id) continue;
+          await _notify(mid, 'INVESTMENT_PENDING', 'অনুমোদন প্রয়োজন',
+              '${actor.name} একটি বিনিয়োগ (৳${request.principalAmount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+        }
+      });
+
+  @override
+  Future<void> approveInvestment(String id) => _run(() async {
+        final actor = await _require(Permission.approveInvestments);
+        final ref = _investments.doc(id);
+        final now = DateTime.now().toUtc().toIso8601String();
+        late Investment tx;
+
+        // One approval, from the president or the secretary, activates it.
+        await _db.runTransaction((t) async {
+          final snap = await t.get(ref);
+          if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+          tx = Investment.fromJson({...snap.data()!, 'id': id});
+          if (tx.status != InvestmentStatus.pending) {
+            throw const AppException(ErrorCodes.validationError, 'This investment is not awaiting approval');
+          }
+          if (tx.createdById == actor.id) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own request');
+          }
+          final role = tx.missingApprovals.where(actor.roles.contains).firstOrNull;
+          if (role == null) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Only the president or the secretary can approve');
+          }
+          t.update(ref, {
+            'approvals.${role.wire}': {'byId': actor.id, 'byName': actor.name, 'at': now},
+            'status': InvestmentStatus.active.wire,
+          });
+          t.set(_statsRef, {
+            'savingsBalance': FieldValue.increment(-tx.principalAmount),
+            'totalInvestments': FieldValue.increment(tx.principalAmount),
+          }, SetOptions(merge: true));
+        });
+
+        await _audit(actor, 'INVESTMENT_APPROVED', 'investments', id, tx.name);
+        await _notify(tx.createdById, 'INVESTMENT_APPROVED', 'বিনিয়োগ অনুমোদিত',
+            '${tx.name} (৳${tx.principalAmount ~/ 100}) অনুমোদন করেছেন ${actor.name}।');
+      });
+
+  @override
+  Future<void> rejectInvestment(String id, String reason) => _run(() async {
+        final actor = await _require(Permission.approveInvestments);
+        final ref = _investments.doc(id);
+        final snap = await ref.get();
+        if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+        final tx = Investment.fromJson({...snap.data()!, 'id': id});
+        if (tx.status != InvestmentStatus.pending) {
+          throw const AppException(ErrorCodes.validationError, 'This investment is not awaiting approval');
+        }
+        if (!tx.requiredApprovals.any(actor.roles.contains)) {
+          throw const AppException(ErrorCodes.permissionDenied, 'Only an approver can reject');
+        }
+        await ref.update({
+          'status': InvestmentStatus.rejected.wire,
+          'rejectReason': reason.trim(),
+          'rejectedById': actor.id,
+          'rejectedByName': actor.name,
+          'rejectedAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        await _audit(actor, 'INVESTMENT_REJECTED', 'investments', id, '${tx.name}: $reason');
+        await _notify(tx.createdById, 'INVESTMENT_REJECTED', 'বিনিয়োগ প্রত্যাখ্যাত',
+            '${tx.name} (৳${tx.principalAmount ~/ 100}) প্রত্যাখ্যাত: $reason');
+      });
+
+  @override
+  Future<List<InvestmentAdjustment>> investmentAdjustments(String investmentId) => _run(() async {
+        await _require(Permission.viewAdmin);
+        final snap = await _investmentAdjustments
+            .where('investmentId', isEqualTo: investmentId)
+            .orderBy('createdAt', descending: true)
+            .limit(200)
+            .get();
+        final out = <InvestmentAdjustment>[];
+        for (final d in snap.docs) {
+          try {
+            out.add(InvestmentAdjustment.fromJson({...d.data(), 'id': d.id}));
+          } catch (e) {
+            debugPrint('Skipping malformed investment adjustment ${d.id}: $e');
+          }
+        }
+        return out;
+      });
+
+  @override
+  /// The accountant, the president or the secretary records what an approved
+  /// investment returns. Each entry waits for one approval (president or
+  /// secretary, not the person who recorded it) before it counts. A final
+  /// settlement closes the investment when it is approved.
+  Future<void> recordInvestmentAdjustment(InvestmentAdjustmentRequest request) => _run(() async {
+        final actor = await _require(Permission.recordInvestmentEntries);
+        final invest = await _investments.doc(request.investmentId).get();
+        if (!invest.exists) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+        final inv = Investment.fromJson({...invest.data()!, 'id': invest.id});
+        if (inv.status != InvestmentStatus.active) {
+          throw const AppException(ErrorCodes.validationError, 'Entries can only be added to an active investment');
+        }
+        if (request.amount <= 0) throw const AppException(ErrorCodes.validationError, 'Amount must be greater than zero');
+        if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(request.month)) {
+          throw const AppException(ErrorCodes.validationError, 'Choose a month');
+        }
+        final approvers = [for (final r in investmentApprovers) r.wire];
+
+        final ref = _investmentAdjustments.doc();
+        final proofUrl = await _uploadOrBase64(request.proofFilePath, 'investments/${ref.id}.jpg');
+        final now = DateTime.now().toUtc().toIso8601String();
+        await ref.set({
+          'id': ref.id,
+          'investmentId': request.investmentId,
+          'type': request.type.wire,
+          'amount': request.amount,
+          'month': request.month,
+          'date': request.date.toUtc().toIso8601String(),
+          'reference': request.reference?.trim().isEmpty ?? true ? null : request.reference!.trim(),
+          'note': request.note?.trim().isEmpty ?? true ? null : request.note!.trim(),
+          'proofUrl': proofUrl,
+          'status': InvestmentAdjustmentStatus.pending.wire,
+          'createdById': actor.id,
+          'createdByName': actor.name,
+          'createdAt': now,
+          'requiredApprovals': approvers,
+          'approvals': <String, dynamic>{},
+        });
+        await _audit(actor, 'INVESTMENT_ADJUSTMENT_RECORDED', 'investmentAdjustments', ref.id,
+            '${inv.name}: ${request.type.wire} ${request.month} ৳${request.amount ~/ 100} (awaiting ${approvers.join(' or ')})');
+
+        final leaders = await _db.collection('users').where('roles', arrayContainsAny: approvers).get();
+        for (final u in leaders.docs) {
+          final mid = u.data()['memberId'] as String?;
+          if (mid == null || mid == actor.id) continue;
+          await _notify(mid, 'INVESTMENT_ADJUSTMENT_PENDING', 'অনুমোদন প্রয়োজন',
+              '${actor.name} ${inv.name}-এ একটি এন্ট্রি (৳${request.amount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+        }
+      });
+
+  @override
+  Future<void> approveInvestmentAdjustment(String id) => _run(() async {
+        final actor = await _require(Permission.approveInvestments);
+        final ref = _investmentAdjustments.doc(id);
+        final now = DateTime.now().toUtc().toIso8601String();
+        late InvestmentAdjustment tx;
+        late String invName;
+
+        await _db.runTransaction((t) async {
+          final snap = await t.get(ref);
+          if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Adjustment not found');
+          tx = InvestmentAdjustment.fromJson({...snap.data()!, 'id': id});
+          if (tx.status != InvestmentAdjustmentStatus.pending) {
+            throw const AppException(ErrorCodes.validationError, 'This entry is no longer awaiting approval');
+          }
+          if (tx.createdById == actor.id) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+          }
+          final role = tx.missingApprovals.where(actor.roles.contains).firstOrNull;
+          if (role == null) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Only the president or the secretary can approve');
+          }
+          final invRef = _investments.doc(tx.investmentId);
+          final invSnap = await t.get(invRef);
+          if (!invSnap.exists) throw const AppException(ErrorCodes.notFound, 'Investment not found');
+          final inv = Investment.fromJson({...invSnap.data()!, 'id': invSnap.id});
+          invName = inv.name;
+          if (inv.status != InvestmentStatus.active) {
+            throw const AppException(ErrorCodes.validationError, 'This investment is already closed');
+          }
+
+          t.update(ref, {
+            'approvals.${role.wire}': {'byId': actor.id, 'byName': actor.name, 'at': now},
+            'status': InvestmentAdjustmentStatus.approved.wire,
+          });
+          final stats = <String, dynamic>{'updatedAt': now};
+          if (tx.type.savingsSign != 0) {
+            stats['savingsBalance'] = FieldValue.increment(tx.type.savingsSign * tx.amount);
+          }
+          if (tx.type == InvestmentAdjustmentType.profitBenefit ||
+              tx.type == InvestmentAdjustmentType.profitReinvested) {
+            stats['totalInvestmentProfits'] = FieldValue.increment(tx.amount);
+          }
+          if (tx.type == InvestmentAdjustmentType.maturitySettlement) {
+            // The final settlement closes the investment.
+            t.update(invRef, {'status': InvestmentStatus.matured.wire, 'closedByAdjustmentId': id, 'closedAt': now});
+            stats['totalInvestments'] = FieldValue.increment(-inv.principalAmount);
+          }
+          t.set(_statsRef, stats, SetOptions(merge: true));
+        });
+
+        final closes = tx.type == InvestmentAdjustmentType.maturitySettlement;
+        await _audit(actor, closes ? 'INVESTMENT_CLOSED' : 'INVESTMENT_ADJUSTMENT_APPROVED', 'investmentAdjustments', id,
+            '$invName: ${tx.type.wire} ${tx.month} ৳${tx.amount ~/ 100}');
+        await _notify(tx.createdById, 'INVESTMENT_ADJUSTMENT_APPROVED',
+            closes ? 'চূড়ান্ত নিষ্পত্তি অনুমোদিত, বিনিয়োগ বন্ধ' : 'বিনিয়োগের এন্ট্রি অনুমোদিত',
+            '$invName: ৳${tx.amount ~/ 100} অনুমোদন করেছেন ${actor.name}।');
+      });
+
+  @override
+  Future<void> rejectInvestmentAdjustment(String id, String reason) => _run(() async {
+        final actor = await _require(Permission.approveInvestments);
+        final ref = _investmentAdjustments.doc(id);
+        final snap = await ref.get();
+        if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Adjustment not found');
+        final tx = InvestmentAdjustment.fromJson({...snap.data()!, 'id': id});
+        if (tx.status != InvestmentAdjustmentStatus.pending) {
+          throw const AppException(ErrorCodes.validationError, 'This adjustment is no longer awaiting approval');
+        }
+        if (!tx.requiredApprovals.any(actor.roles.contains)) {
+          throw const AppException(ErrorCodes.permissionDenied, 'Only an approver can reject');
+        }
+        await ref.update({
+          'status': InvestmentAdjustmentStatus.rejected.wire,
+          'rejectReason': reason.trim(),
+          'rejectedById': actor.id,
+          'rejectedByName': actor.name,
+          'rejectedAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        await _audit(actor, 'INVESTMENT_ADJUSTMENT_REJECTED', 'investmentAdjustments', id, '${tx.type.wire}: $reason');
+        await _notify(tx.createdById, 'INVESTMENT_ADJUSTMENT_REJECTED', 'পরিবর্তন প্রত্যাখ্যাত',
+            '${tx.type.wire} ${tx.month} প্রত্যাখ্যাত: $reason');
+      });
+
+  // ---------------------------------------------------------------------------
+  // Society expenses — expenses/{id}
+  // ---------------------------------------------------------------------------
+
+  CollectionReference<Map<String, dynamic>> get _expenses => _db.collection('expenses');
+
+  @override
+  Future<void> recordExpense(SocietyExpenseRequest r) => _run(() async {
+        final actor = await _require(Permission.recordExpenses);
+        if (r.amount <= 0) throw const AppException(ErrorCodes.validationError, 'Amount must be greater than zero');
+        if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(r.month)) {
+          throw const AppException(ErrorCodes.validationError, 'Choose a month');
+        }
+        final approvers = [for (final x in investmentApprovers) x.wire];
+        final ref = _expenses.doc();
+        final proofUrl = await _uploadOrBase64(r.proofFilePath, 'expenses/${ref.id}.jpg');
+        final now = DateTime.now().toUtc().toIso8601String();
+        String? clean(String? v) => v == null || v.trim().isEmpty ? null : v.trim();
+        await ref.set({
+          'id': ref.id,
+          'head': r.head.wire,
+          'amount': r.amount,
+          'month': r.month,
+          'date': r.date.toUtc().toIso8601String(),
+          'description': clean(r.description),
+          'reference': clean(r.reference),
+          'proofUrl': proofUrl,
+          'status': SocietyTxStatus.pending.wire,
+          'createdById': actor.id,
+          'createdByName': actor.name,
+          'createdAt': now,
+          'requiredApprovals': approvers,
+          'approvals': <String, dynamic>{},
+        });
+        await _audit(actor, 'EXPENSE_RECORDED', 'expenses', ref.id,
+            '${r.head.wire} ${r.month}: ৳${r.amount ~/ 100} (awaiting ${approvers.join(' or ')})');
+        final leaders = await _db.collection('users').where('roles', arrayContainsAny: approvers).get();
+        for (final u in leaders.docs) {
+          final mid = u.data()['memberId'] as String?;
+          if (mid == null || mid == actor.id) continue;
+          await _notify(mid, 'EXPENSE_PENDING', 'খরচ অনুমোদন প্রয়োজন',
+              '${actor.name} একটি খরচ (৳${r.amount ~/ 100}) অনুমোদনের জন্য পাঠিয়েছেন।');
+        }
+      });
+
+  @override
+  Future<void> approveExpense(String id) => _run(() async {
+        final actor = await _require(Permission.approveExpenses);
+        final ref = _expenses.doc(id);
+        final now = DateTime.now().toUtc().toIso8601String();
+        late SocietyExpense e;
+        await _db.runTransaction((t) async {
+          final snap = await t.get(ref);
+          if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Expense not found');
+          e = SocietyExpense.fromJson({...snap.data()!, 'id': id});
+          if (e.status != SocietyTxStatus.pending) {
+            throw const AppException(ErrorCodes.validationError, 'This expense is no longer awaiting approval');
+          }
+          if (e.createdById == actor.id) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Someone else must approve your own entry');
+          }
+          final role = e.missingApprovals.where(actor.roles.contains).firstOrNull;
+          if (role == null) {
+            throw const AppException(ErrorCodes.permissionDenied, 'Only the president or the secretary can approve');
+          }
+          t.update(ref, {
+            'approvals.${role.wire}': {'byId': actor.id, 'byName': actor.name, 'at': now},
+            'status': SocietyTxStatus.approved.wire,
+          });
+          t.set(_statsRef, {'savingsBalance': FieldValue.increment(-e.amount), 'totalExpenses': FieldValue.increment(e.amount)},
+              SetOptions(merge: true));
+        });
+        await _audit(actor, 'EXPENSE_APPROVED', 'expenses', id, '${e.head.wire} ${e.month}: ৳${e.amount ~/ 100}');
+        await _notify(e.createdById, 'EXPENSE_APPROVED', 'খরচ অনুমোদিত', '৳${e.amount ~/ 100} অনুমোদন করেছেন ${actor.name}।');
+      });
+
+  @override
+  Future<void> rejectExpense(String id, String reason) => _run(() async {
+        final actor = await _require(Permission.approveExpenses);
+        final ref = _expenses.doc(id);
+        final snap = await ref.get();
+        if (!snap.exists) throw const AppException(ErrorCodes.notFound, 'Expense not found');
+        final e = SocietyExpense.fromJson({...snap.data()!, 'id': id});
+        if (e.status != SocietyTxStatus.pending) {
+          throw const AppException(ErrorCodes.validationError, 'This expense is no longer awaiting approval');
+        }
+        await ref.update({
+          'status': SocietyTxStatus.rejected.wire,
+          'rejectReason': reason.trim(),
+          'rejectedById': actor.id,
+          'rejectedByName': actor.name,
+          'rejectedAt': DateTime.now().toUtc().toIso8601String(),
+        });
+        await _audit(actor, 'EXPENSE_REJECTED', 'expenses', id, '${e.head.wire}: $reason');
+        await _notify(e.createdById, 'EXPENSE_REJECTED', 'খরচ প্রত্যাখ্যাত', '৳${e.amount ~/ 100}: $reason');
+      });
+
   static DpsScheme _schemeFrom(String id, Map<String, dynamic> d) {
     final c = DpsConfig.fromJson(d);
     final paid = (d['paidMonths'] as List? ?? const []).cast<String>().toList()..sort();
@@ -2385,6 +2922,11 @@ class _SystemSettings {
   /// who joined before the app started are not charged arrears.
   final String? duesStartMonth;
 
+  final ReminderSettings reminders;
+
+  /// URL of the push sender (apps/push on Vercel); no push without it.
+  final String? pushEndpoint;
+
   const _SystemSettings({
     required this.org,
     required this.rules,
@@ -2395,6 +2937,8 @@ class _SystemSettings {
     required this.paymentMethods,
     required this.visibility,
     this.duesStartMonth,
+    this.reminders = const ReminderSettings(),
+    this.pushEndpoint,
   });
 
   static Never _missing(String field) => throw AppException(ErrorCodes.settingsNotConfigured, 'settings/system.$field');
@@ -2441,6 +2985,13 @@ class _SystemSettings {
           ? MemberVisibility.fromJson((d['visibility'] as Map).cast<String, dynamic>())
           : const MemberVisibility(),
       duesStartMonth: d['duesStartMonth'] as String?,
+      reminders: d['reminders'] is Map
+          ? ReminderSettings.fromJson((d['reminders'] as Map).cast<String, dynamic>())
+          : const ReminderSettings(),
+      pushEndpoint: switch (d['pushEndpoint']) {
+        final String url when url.startsWith('https://') => url,
+        _ => null,
+      },
     );
   }
 
@@ -2457,5 +3008,6 @@ class _SystemSettings {
         lateFee: lateFee,
         graceDays: graceDays,
         visibility: visibility,
+        reminders: reminders,
       );
 }

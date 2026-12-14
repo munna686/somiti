@@ -6,9 +6,12 @@ import 'package:go_router/go_router.dart';
 import 'core/l10n.dart';
 import 'data/models.dart';
 import 'state/providers.dart';
+import 'ui/admin/admin_expenses.dart';
 import 'ui/admin/admin_funds.dart';
+import 'ui/admin/admin_reports.dart';
 import 'ui/admin/admin_dues.dart';
 import 'ui/admin/admin_members.dart';
+import 'ui/admin/admin_notices.dart';
 import 'ui/admin/admin_payments.dart';
 import 'ui/admin/admin_records.dart';
 import 'ui/admin/admin_settings.dart';
@@ -143,6 +146,10 @@ final routerProvider = Provider<GoRouter>((ref) {
                 GoRoute(path: 'settings', builder: (_, __) => const AdminSettingsScreen()),
                 GoRoute(path: 'audit', builder: (_, __) => const AdminAuditScreen()),
                 GoRoute(path: 'funds', builder: (_, __) => const AdminFundsScreen()),
+                GoRoute(path: 'investments', builder: (_, __) => const AdminFundsScreen(section: FundsSection.investments)),
+                GoRoute(path: 'expenses', builder: (_, __) => const AdminExpensesScreen()),
+                GoRoute(path: 'reports', builder: (_, __) => const AdminReportsScreen()),
+                GoRoute(path: 'notices', builder: (_, __) => const AdminNoticesScreen()),
               ],
             ),
           ]),

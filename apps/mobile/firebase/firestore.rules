@@ -6,7 +6,7 @@ rules_version = '2';
 // member and holds the roles these rules check. Only staff can write it, and
 // only the president can grant staff roles.
 //
-//   Member      — own profile, accounts, payments, ledger, notifications.
+//   Member      — own profile, accounts, payments, ledger, notifications, push tokens.
 //   Accountant  — verify/reject payments, post ledger entries, update balances.
 //   Secretary   — approve applications, manage members (not roles, not money).
 //   President   — everything, including settings and roles.
@@ -173,11 +173,33 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // `createdByUid` (when present) must be the writer: the push sender
+    // (apps/push) only pushes documents written by the caller.
     match /notifications/{id} {
       allow read: if isStaff() || owns(resource.data);
-      allow create: if isStaff() || (linked() && request.resource.data.memberId == myMemberId());
+      allow create: if (isStaff() || (linked() && request.resource.data.memberId == myMemberId()))
+        && request.resource.data.get('createdByUid', request.auth.uid) == request.auth.uid
+        && !('pushedAt' in request.resource.data);
       allow update: if owns(resource.data) && onlyChanges(['read']);
       allow delete: if false;
+    }
+
+    // Notices sent from the admin panel (the per-member copies are notifications).
+    match /notices/{id} {
+      allow read: if isStaff();
+      allow create: if isLeader() && request.resource.data.sentById == myMemberId();
+      allow update, delete: if false;
+    }
+
+    // Push tokens: one per phone, owned by whoever is signed in on it. Only the
+    // push sender reads them (with the admin key), so nobody can list them.
+    match /pushTokens/{token} {
+      allow read: if false;
+      allow create, update: if linked()
+        && request.resource.data.keys().hasOnly(['memberId', 'uid', 'platform', 'updatedAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.memberId == myMemberId();
+      allow delete: if signedIn() && (resource == null || resource.data.uid == request.auth.uid);
     }
 
     // Append-only audit trail.
@@ -202,9 +224,9 @@ service cloud.firestore {
       allow write: if isLeader();
     }
 
-    // Money the accountant moves into/out of the savings account or DPS.
-    // It counts only when every role in `requiredApprovals` (copied from
-    // settings/system.approvals.societyTransactions) has signed.
+    // Money staff move into/out of the savings account or DPS. It counts once
+    // any one role in `requiredApprovals` (copied from
+    // settings/system.approvals.societyTransactions) signs; never the recorder.
     function approverAs(role) {
       return hasAnyRole([role]) && resource.data.requiredApprovals.hasAny([role]);
     }
@@ -229,13 +251,123 @@ service cloud.firestore {
           && (approverAs('PRESIDENT') || approverAs('SECRETARY') || approverAs('ACCOUNTANT'))
           && onlyChanges(['status', 'rejectReason', 'rejectedById', 'rejectedByName', 'rejectedAt']))
         ||
-        // sign as one role; APPROVED only once every required role has signed
+        // approve: one signature from any listed role, never one's own entry
         (onlyChanges(['approvals', 'status', 'approvedAt'])
+          && request.resource.data.status == 'APPROVED'
+          && request.resource.data.approvals.size() == 1
           && (signsAs('PRESIDENT') || signsAs('SECRETARY') || signsAs('ACCOUNTANT'))
-          && (request.resource.data.status == 'PENDING_APPROVAL'
-              || (request.resource.data.status == 'APPROVED'
-                  && request.resource.data.approvals.keys().hasAll(resource.data.requiredApprovals))))
+          && resource.data.createdById != myMemberId())
       );
+      allow delete: if false;
+    }
+
+    // Investments from society savings.
+    //   1. The accountant, president or secretary asks for one (PENDING_APPROVAL).
+    //   2. The president OR the secretary approves (ACTIVE) or rejects it:
+    //      one of them is enough, never the person who asked.
+    //   3. Staff then record what it returns (investmentAdjustments):
+    //      any number of entries, or a final MATURITY_SETTLEMENT that closes it
+    //      (MATURED) in the same write. Nothing is ever edited or deleted.
+    function investmentApprover() { return hasAnyRole(['PRESIDENT', 'SECRETARY']); }
+    function investmentAt(invId) { return /databases/$(database)/documents/investments/$(invId); }
+
+    match /investments/{id} {
+      allow read: if isStaff();
+      allow create: if hasAnyRole(['ACCOUNTANT', 'PRESIDENT', 'SECRETARY'])
+        && request.resource.data.status == 'PENDING_APPROVAL'
+        && request.resource.data.createdById == myMemberId()
+        && request.resource.data.approvals.size() == 0
+        && request.resource.data.requiredApprovals == ['PRESIDENT', 'SECRETARY']
+        && request.resource.data.principalAmount is int
+        && request.resource.data.principalAmount > 0;
+      allow update: if (
+        // Approve: one signature, in one's own name, for a role one holds.
+        resource.data.status == 'PENDING_APPROVAL'
+          && request.resource.data.status == 'ACTIVE'
+          && onlyChanges(['approvals', 'status'])
+          && request.resource.data.approvals.size() == 1
+          && (signsAs('PRESIDENT') || signsAs('SECRETARY'))
+          && resource.data.createdById != myMemberId()
+      ) || (
+        // Reject.
+        resource.data.status == 'PENDING_APPROVAL'
+          && request.resource.data.status == 'REJECTED'
+          && investmentApprover()
+          && request.resource.data.rejectedById == myMemberId()
+          && onlyChanges(['status', 'rejectReason', 'rejectedById', 'rejectedByName', 'rejectedAt'])
+      ) || (
+        // Close: only by approving the final settlement entry it names,
+        // in the same write.
+        resource.data.status == 'ACTIVE'
+          && request.resource.data.status == 'MATURED'
+          && investmentApprover()
+          && onlyChanges(['status', 'closedByAdjustmentId', 'closedAt'])
+          && getAfter(entryAt(request.resource.data.closedByAdjustmentId)).data.investmentId == id
+          && getAfter(entryAt(request.resource.data.closedByAdjustmentId)).data.type == 'MATURITY_SETTLEMENT'
+          && getAfter(entryAt(request.resource.data.closedByAdjustmentId)).data.status == 'APPROVED'
+      );
+      allow delete: if false;
+    }
+
+    // Entries against a running investment: recorded by the accountant, the
+    // president or the secretary; each needs one approval (president or
+    // secretary) from someone other than the person who recorded it.
+    function entryAt(entryId) { return /databases/$(database)/documents/investmentAdjustments/$(entryId); }
+    match /investmentAdjustments/{id} {
+      allow read: if isStaff();
+      allow create: if hasAnyRole(['ACCOUNTANT', 'PRESIDENT', 'SECRETARY'])
+        && request.resource.data.status == 'PENDING_APPROVAL'
+        && request.resource.data.createdById == myMemberId()
+        && request.resource.data.approvals.size() == 0
+        && request.resource.data.requiredApprovals == ['PRESIDENT', 'SECRETARY']
+        && request.resource.data.amount is int
+        && request.resource.data.amount > 0
+        && get(investmentAt(request.resource.data.investmentId)).data.status == 'ACTIVE';
+      allow update: if resource.data.status == 'PENDING_APPROVAL' && ((
+        // Approve: one signature, not one's own entry, investment still running;
+        // a final settlement must close the investment in the same write.
+        request.resource.data.status == 'APPROVED'
+          && onlyChanges(['approvals', 'status'])
+          && request.resource.data.approvals.size() == 1
+          && (signsAs('PRESIDENT') || signsAs('SECRETARY'))
+          && resource.data.createdById != myMemberId()
+          && get(investmentAt(resource.data.investmentId)).data.status == 'ACTIVE'
+          && (resource.data.type != 'MATURITY_SETTLEMENT'
+              || getAfter(investmentAt(resource.data.investmentId)).data.status == 'MATURED')
+      ) || (
+        request.resource.data.status == 'REJECTED'
+          && investmentApprover()
+          && request.resource.data.rejectedById == myMemberId()
+          && onlyChanges(['status', 'rejectReason', 'rejectedById', 'rejectedByName', 'rejectedAt'])
+      ));
+      allow delete: if false;
+    }
+
+    // Society expenses (entertainment, donations, books, annual charges...):
+    // recorded by the accountant, the president or the secretary; counted
+    // once the president or the secretary approves, never by the person who
+    // recorded it. Nothing is edited after approval or deleted.
+    match /expenses/{id} {
+      allow read: if isStaff();
+      allow create: if hasAnyRole(['ACCOUNTANT', 'PRESIDENT', 'SECRETARY'])
+        && request.resource.data.status == 'PENDING_APPROVAL'
+        && request.resource.data.createdById == myMemberId()
+        && request.resource.data.approvals.size() == 0
+        && request.resource.data.requiredApprovals == ['PRESIDENT', 'SECRETARY']
+        && request.resource.data.amount is int
+        && request.resource.data.amount > 0;
+      allow update: if resource.data.status == 'PENDING_APPROVAL' && ((
+        request.resource.data.status == 'APPROVED'
+          && onlyChanges(['approvals', 'status'])
+          && request.resource.data.approvals.size() == 1
+          && (signsAs('PRESIDENT') || signsAs('SECRETARY'))
+          && resource.data.createdById != myMemberId()
+      ) || (
+        request.resource.data.status == 'REJECTED'
+          && investmentApprover()
+          && request.resource.data.rejectedById == myMemberId()
+          && onlyChanges(['status', 'rejectReason', 'rejectedById', 'rejectedByName', 'rejectedAt'])
+      ));
       allow delete: if false;
     }
 

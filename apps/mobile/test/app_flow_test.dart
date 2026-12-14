@@ -74,6 +74,8 @@ void main() {
       expect(find.text('Member details'), findsOneWidget);
 
       await nav('More');
+      await tester.ensureVisible(find.text('Settings'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       // Settings opens on the society tab.
@@ -88,14 +90,39 @@ void main() {
       expect(find.text('Day 10 of each month'), findsOneWidget);
 
       await nav('More');
+      await tester.ensureVisible(find.text('Applications'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Applications'));
       await tester.pumpAndSettle();
       expect(find.text('Mizanur Rahman'), findsOneWidget);
 
       await nav('More');
+      await tester.ensureVisible(find.text('Audit log'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Audit log'));
       await tester.pumpAndSettle();
       expect(find.text('Settings changed'), findsWidgets);
+
+      for (final page in ['Financial report', 'Society expenses', 'Investments', 'Bank deposits & DPS']) {
+        await nav('More');
+        await tester.ensureVisible(find.text(page));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(page));
+        await tester.pumpAndSettle();
+        expect(find.text(page), findsWidgets);
+        if (page == 'Investments') {
+          // The president can request a new investment or record an entry
+          // against the running one: the button offers both.
+          await tester.tap(find.byType(FloatingActionButton));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('New investment').last);
+          await tester.pumpAndSettle();
+          expect(find.text('Send for approval'), findsOneWidget);
+          Navigator.of(tester.element(find.text('Send for approval'))).pop();
+          await tester.pumpAndSettle();
+        }
+      }
+      expect(find.text('How the savings balance adds up'), findsNothing);
     });
   }
 
@@ -166,6 +193,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('More').last);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Log out'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Confirm'));
@@ -204,6 +233,8 @@ void main() {
     await tester.tap(find.text('More').last);
     await tester.pumpAndSettle();
     await tester.drag(find.byType(ListView).last, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Log out'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();

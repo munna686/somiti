@@ -9,6 +9,7 @@ import '../../core/money.dart';
 import '../../core/permissions.dart';
 import '../../core/theme.dart';
 import '../../data/models.dart';
+import '../../services/push_service.dart';
 import '../../state/providers.dart';
 import '../admin/admin_shell.dart' show DevDateTile;
 import '../widgets/common.dart';
@@ -130,6 +131,12 @@ class SocietyScreen extends ConsumerWidget {
               StatCard(title: s.totalSocietySavings, value: formatBdt(o.totalSavings!, decimals: false), icon: Icons.account_balance),
             if (o.totalDps != null)
               StatCard(title: s.totalDps, value: formatBdt(o.totalDps!, decimals: false), icon: Icons.trending_up, color: AppColors.info),
+            if (o.totalInvestments != null)
+              StatCard(
+                  title: s.totalInvestments,
+                  value: formatBdt(o.totalInvestments!, decimals: false),
+                  icon: Icons.business_center_outlined,
+                  color: AppColors.warning),
             if (o.totalMemberDeposits != null)
               StatCard(
                   title: s.totalMemberDeposits,
@@ -174,8 +181,19 @@ class NotificationsScreen extends ConsumerWidget {
         'PAYMENT_OVERDUE' => Icons.warning_amber,
         'DUE_GENERATED' => Icons.event_note_outlined,
         'DPS_UPDATED' => Icons.trending_up,
+        'PAYMENT_TO_VERIFY' => Icons.fact_check_outlined,
+        'APPLICATION_SUBMITTED' => Icons.person_add_alt,
+        'WELCOME' => Icons.celebration_outlined,
+        'WAIVER_REQUESTED' || 'LATE_FEE_WAIVED' || 'WAIVER_REJECTED' => Icons.money_off_outlined,
+        'SOCIETY_TX_PENDING' || 'SOCIETY_TX_APPROVED' || 'SOCIETY_TX_REJECTED' => Icons.account_balance_outlined,
         _ => Icons.campaign_outlined,
       };
+
+  /// Staff notifications lead to the screen where the work is done.
+  static String? _target(AppNotification n) {
+    final route = PushService.routeFor(n.type, n.route);
+    return route == '/notifications' ? null : route;
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -194,6 +212,7 @@ class NotificationsScreen extends ConsumerWidget {
                   separatorBuilder: (_, __) => const Divider(height: 1),
                   itemBuilder: (_, i) {
                     final n = items[i];
+                    final target = _target(n);
                     return ListTile(
                       leading: CircleAvatar(child: Icon(_icon(n.type))),
                       title: Text(n.title, style: TextStyle(fontWeight: n.read ? FontWeight.normal : FontWeight.w700)),
@@ -204,12 +223,19 @@ class NotificationsScreen extends ConsumerWidget {
                         Text(formatDateTime(n.createdAt, s.locale), style: Theme.of(context).textTheme.labelSmall),
                       ]),
                       isThreeLine: true,
-                      trailing: n.read ? null : const Icon(Icons.circle, size: 10, color: AppColors.brand),
-                      onTap: n.read
+                      trailing: n.read
+                          ? (target == null ? null : const Icon(Icons.chevron_right))
+                          : const Icon(Icons.circle, size: 10, color: AppColors.brand),
+                      onTap: n.read && target == null
                           ? null
                           : () async {
-                              await ref.read(repositoryProvider).markNotificationRead(n.id);
-                              ref.invalidate(notificationsProvider);
+                              if (!n.read) {
+                                await ref.read(repositoryProvider).markNotificationRead(n.id);
+                                ref.invalidate(notificationsProvider);
+                              }
+                              if (target != null && context.mounted) {
+                                target.startsWith('/admin') ? context.go(target) : context.push(target);
+                              }
                             },
                     );
                   },

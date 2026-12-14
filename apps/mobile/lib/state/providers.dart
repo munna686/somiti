@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -8,6 +10,7 @@ import '../data/mock_repository.dart';
 import '../data/models.dart';
 import '../data/repository.dart';
 import '../data/token_storage.dart';
+import '../services/push_service.dart';
 
 final tokenStorageProvider = Provider<TokenStorage>((_) => TokenStorage());
 
@@ -33,20 +36,26 @@ class AuthController extends Notifier<AuthStatus> {
   }
 
   Future<void> _restore() async {
-    final has = await ref.read(repositoryProvider).hasSession();
+    final repo = ref.read(repositoryProvider);
+    final has = await repo.hasSession();
     state = has ? AuthStatus.signedIn : AuthStatus.signedOut;
+    if (has) unawaited(PushService.instance.register(repo));
   }
 
   Future<void> login(String memberCode, String password) async {
-    await ref.read(repositoryProvider).login(memberCode, password);
+    final repo = ref.read(repositoryProvider);
+    await repo.login(memberCode, password);
     state = AuthStatus.signedIn;
     ref.invalidate(meProvider);
     ref.invalidate(accountsProvider);
     ref.invalidate(currentCycleProvider);
     ref.invalidate(notificationsProvider);
+    unawaited(PushService.instance.register(repo));
   }
 
   Future<void> logout() async {
+    // While still signed in: this phone must stop getting the member's pushes.
+    await PushService.instance.unregister(ref.read(repositoryProvider));
     await ref.read(repositoryProvider).logout();
     state = AuthStatus.signedOut;
     ref.invalidate(meProvider);
@@ -179,8 +188,17 @@ FutureProvider<T> _adminData<T>(Future<T> Function(SamitiRepository repo) load) 
     });
 
 final adminDashboardProvider = _adminData((r) => r.adminDashboard());
+final sentNoticesProvider = _adminData((r) => r.sentNotices());
 final contributionSettingsProvider = _adminData((r) => r.contributionSettings());
 final societyFundsProvider = _adminData((r) => r.societyFunds());
+final investmentsProvider = _adminData((r) => r.investments());
+
+final investmentAdjustmentsProvider =
+    FutureProvider.autoDispose.family<List<InvestmentAdjustment>, String>((ref, investmentId) {
+  ref.watch(adminRevisionProvider);
+  ref.watch(financialRevisionProvider);
+  return ref.watch(repositoryProvider).investmentAdjustments(investmentId);
+});
 
 /// Money collected from members in a month and what is left to deposit.
 final monthCollectionProvider = FutureProvider.autoDispose.family<MonthCollection, String>((ref, month) {

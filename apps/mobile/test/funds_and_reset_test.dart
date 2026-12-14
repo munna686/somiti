@@ -126,7 +126,7 @@ void main() {
           code(ErrorCodes.validationError));
     });
 
-    test('a deposit counts only after both president and secretary approve', () async {
+    test('a deposit counts once the president or the secretary approves it', () async {
       final paid = await payAndVerify('01711000008'); // leaves the accountant signed in
       final before = await repo.societyFunds();
       await repo.recordSocietyTransaction(entry(SocietyTxType.savingsDeposit, '2026-10', paid));
@@ -142,16 +142,24 @@ void main() {
       await signInAs(MockSamitiRepository.presidentPhone);
       await repo.approveSocietyTransaction(id);
       f = await repo.societyFunds();
-      expect(f.pending.single.approvals.keys, [UserRole.president]);
-      expect(f.savingsBalance, before.savingsBalance);
-      // Signing twice is refused.
-      await expectLater(() => repo.approveSocietyTransaction(id), code(ErrorCodes.permissionDenied));
-
-      await signInAs(MockSamitiRepository.secretaryPhone);
-      await repo.approveSocietyTransaction(id);
-      f = await repo.societyFunds();
       expect(f.pending, isEmpty);
       expect(f.savingsBalance, before.savingsBalance + paid);
+      // A second approval is refused.
+      await signInAs(MockSamitiRepository.secretaryPhone);
+      await expectLater(() => repo.approveSocietyTransaction(id), code(ErrorCodes.validationError));
+    });
+
+    test('whoever records an entry cannot approve it; the other approver does', () async {
+      await signInAs(MockSamitiRepository.secretaryPhone);
+      final before = await repo.societyFunds();
+      final month = before.dps!.months.firstWhere((m) => !before.dpsPaidMonths.contains(m));
+      await repo.recordSocietyTransaction(entry(SocietyTxType.dpsInstallment, month, before.dps!.monthlyInstallment));
+      final id = (await repo.societyFunds()).pending.single.id;
+      await expectLater(() => repo.approveSocietyTransaction(id), code(ErrorCodes.permissionDenied));
+
+      await signInAs(MockSamitiRepository.presidentPhone);
+      await repo.approveSocietyTransaction(id);
+      expect((await repo.societyFunds()).dpsPaidMonths, contains(month));
     });
 
     test('an approved DPS installment marks the month paid and moves money out of savings', () async {
@@ -167,8 +175,6 @@ void main() {
 
       final id = (await repo.societyFunds()).pending.single.id;
       await signInAs(MockSamitiRepository.presidentPhone);
-      await repo.approveSocietyTransaction(id);
-      await signInAs(MockSamitiRepository.secretaryPhone);
       await repo.approveSocietyTransaction(id);
 
       final f = await repo.societyFunds();
